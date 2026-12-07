@@ -1,0 +1,8 @@
+__pycache__/
+firmware/.pio/
+ios/.build/
+ios/**/xcuserdata/
+demo-imports/
+*.exe
+wattune-local.json
+Wattune iPhone source.zip
