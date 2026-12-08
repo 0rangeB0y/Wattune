@@ -25,7 +25,7 @@ struct LoggerView: View {
                     ForEach(logger.devices, id: \.identifier) { device in
                         Button(device.name ?? "Wattune adapter") { logger.connect(device) }.disabled(logger.recording)
                     }
-                    Text(logger.ready ? "Bluetooth connected" : "Bluetooth disconnected")
+                    Text(logger.connectionStatus)
                 }
                 Section("Recording") {
                     TextField("Recording name", text: $label).disabled(logger.recording)

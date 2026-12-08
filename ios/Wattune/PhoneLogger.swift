@@ -5,6 +5,7 @@ import Combine
 final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeripheralDelegate {
     @Published var message = "Bluetooth logger prototype. No car measurements yet."
     @Published var devices = [CBPeripheral]()
+    @Published var connectionStatus = "Bluetooth disconnected"
     @Published var ready = false
     @Published var recording = false
     @Published var stopping = false
@@ -21,6 +22,40 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
     private var journal: PhoneJournal?
     private var wantConnection = false
     private var adapterActive = false
+    private var connectionTimeout: DispatchWorkItem?
+    private var attempt = 0
+
+    private func cancelTimeout() {
+        attempt += 1
+        connectionTimeout?.cancel(); connectionTimeout = nil
+    }
+    private func failConnection(_ detail: String) {
+        cancelTimeout(); ready = false; controlCharacteristic = nil; wantConnection = false
+        connectionStatus = "Bluetooth setup incomplete"
+        message = detail
+    }
+    private func remember(_ device: CBPeripheral) {
+        if !devices.contains(where: { $0.identifier == device.identifier }) { devices.append(device) }
+    }
+    private func armConnectionTimeout(_ device: CBPeripheral) {
+        cancelTimeout()
+        let token = attempt
+        let timeout = DispatchWorkItem { [weak self, weak device] in
+            guard let self = self, let device = device, self.attempt == token, !self.ready else { return }
+            self.failConnection("Connection setup timed out. Keep the adapter powered and tap Find Wattune adapter to retry.")
+            self.central.cancelPeripheralConnection(device)
+        }
+        connectionTimeout = timeout
+        DispatchQueue.main.asyncAfter(deadline: .now() + 30, execute: timeout)
+    }
+    private func discover(_ device: CBPeripheral) {
+        ready = false; controlCharacteristic = nil
+        device.delegate = self
+        connectionStatus = "Bluetooth connected · setting up"
+        message = "Checking the adapter’s recording service…"
+        armConnectionTimeout(device)
+        device.discoverServices([service])
+    }
     private let service = CBUUID(string: BLEPacket.service)
 
     override init() {
@@ -37,14 +72,55 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
     func refreshFiles() { files = PhoneJournal.files().filter { $0.lastPathComponent != "Active.wattune" } }
     func scan() {
         guard central.state == .poweredOn else { message = "Enable Bluetooth in Settings."; return }
-        devices = []; message = "Looking for the Wattune prototype adapter…"
+        // Scanning alone cannot find an adapter already connected to iOS:
+        // a connected peripheral may no longer advertise.
+        central.stopScan()
+        if ready, let current = peripheral, current.state == .connected {
+            remember(current)
+            return // Do not replace a healthy status with "searching".
+        }
+        if let current = peripheral, current.state == .connected || current.state == .connecting {
+            connect(current); return
+        }
+        devices = central.retrieveConnectedPeripherals(withServices: [service])
+        if let value = UserDefaults.standard.string(forKey: "Wattune.adapter"),
+           let id = UUID(uuidString: value),
+           let known = central.retrievePeripherals(withIdentifiers: [id]).first {
+            remember(known); connect(known); return
+        }
+        ready = false
+        connectionStatus = "Searching for adapter"
+        message = devices.isEmpty ? "Looking for the Wattune prototype adapter…" : "Select the adapter already connected to your iPhone."
         central.scanForPeripherals(withServices: [service], options: [CBCentralManagerScanOptionAllowDuplicatesKey: false])
+        cancelTimeout()
+        let token = attempt
+        let timeout = DispatchWorkItem { [weak self] in
+            guard let self = self, self.attempt == token else { return }
+            self.central.stopScan()
+            self.connectionStatus = "Select an adapter"
+            self.message = self.devices.isEmpty ? "No adapter found. Check USB power, then tap Find Wattune adapter again." : "Tap your Wattune adapter to connect."
+        }
+        connectionTimeout = timeout
+        DispatchQueue.main.asyncAfter(deadline: .now() + 15, execute: timeout)
     }
     func connect(_ device: CBPeripheral) {
-        central.stopScan(); wantConnection = true; peripheral = device; device.delegate = self
+        guard central.state == .poweredOn else { return }
+        if recording, let current = peripheral, current.identifier != device.identifier { return }
+        central.stopScan(); cancelTimeout()
+        if let previous = peripheral, previous.identifier != device.identifier {
+            central.cancelPeripheralConnection(previous)
+        }
+        remember(device)
+        wantConnection = true; peripheral = device; device.delegate = self
         UserDefaults.standard.set(device.identifier.uuidString, forKey: "Wattune.adapter")
-        message = "Connecting. Pair using the code printed by the adapter over USB."
-        central.connect(device, options: [CBConnectPeripheralOptionNotifyOnDisconnectionKey: true])
+        if device.state == .connected { discover(device); return }
+        ready = false; controlCharacteristic = nil
+        connectionStatus = "Connecting to adapter"
+        message = "Connecting. Complete the iPhone pairing prompt if one appears."
+        armConnectionTimeout(device)
+        if device.state == .disconnected {
+            central.connect(device, options: [CBConnectPeripheralOptionNotifyOnDisconnectionKey: true])
+        }
     }
     func start(label: String) {
         guard ready, journal == nil, !adapterActive else { message = "Connect an idle adapter before starting."; return }
@@ -89,52 +165,71 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
     }
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
         guard central.state == .poweredOn else {
-            ready = false
+            cancelTimeout(); ready = false; controlCharacteristic = nil; lastReading = nil
+            connectionStatus = "Bluetooth unavailable"
             message = central.state == .unauthorized ? "Allow Bluetooth access in Settings." : "Bluetooth is unavailable. Any saved phone readings remain on disk."
             return
         }
-        if journal != nil, peripheral == nil, let value = UserDefaults.standard.string(forKey: "Wattune.adapter"),
-           let id = UUID(uuidString: value), let saved = central.retrievePeripherals(withIdentifiers: [id]).first {
+        if let current = peripheral {
+            connect(current)
+        } else if let value = UserDefaults.standard.string(forKey: "Wattune.adapter"),
+                  let id = UUID(uuidString: value), let saved = central.retrievePeripherals(withIdentifiers: [id]).first {
             connect(saved)
         }
     }
     func centralManager(_ central: CBCentralManager, willRestoreState dict: [String: Any]) {
-        guard journal != nil, let savedID = UserDefaults.standard.string(forKey: "Wattune.adapter"),
+        guard let savedID = UserDefaults.standard.string(forKey: "Wattune.adapter"),
               let restored = (dict[CBCentralManagerRestoredStatePeripheralsKey] as? [CBPeripheral])?.first(where: { $0.identifier.uuidString == savedID }) else { return }
         peripheral = restored; restored.delegate = self; wantConnection = true
-        if restored.state == .connected { restored.discoverServices([service]) }
+        remember(restored)
+        if central.state == .poweredOn { connect(restored) }
     }
     func centralManager(_ central: CBCentralManager, didDiscover device: CBPeripheral, advertisementData: [String: Any], rssi RSSI: NSNumber) {
-        if !devices.contains(where: { $0.identifier == device.identifier }) { devices.append(device) }
+        remember(device)
     }
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
-        peripheral.delegate = self; peripheral.discoverServices([service])
+        guard peripheral.identifier == self.peripheral?.identifier else { return }
+        discover(peripheral)
     }
     func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
-        ready = false; message = error?.localizedDescription ?? "Connection failed. Tap the adapter to retry."
+        guard peripheral.identifier == self.peripheral?.identifier else { return }
+        failConnection(error?.localizedDescription ?? "Connection failed. Tap the adapter to retry.")
     }
     func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
-        ready = false; controlCharacteristic = nil; lastReading = nil
-        message = "Connection lost. Local readings are saved; trying to reconnect."
-        if wantConnection && journal != nil { central.connect(peripheral) }
+        guard peripheral.identifier == self.peripheral?.identifier else { return }
+        cancelTimeout(); ready = false; controlCharacteristic = nil; lastReading = nil
+        // Preserve explicit setup errors instead of masking them with scanning.
+        if wantConnection && central.state == .poweredOn {
+            connect(peripheral)
+        } else {
+            connectionStatus = "Bluetooth disconnected"
+        }
     }
     func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
-        if let error = error { message = error.localizedDescription; return }
-        guard let found = peripheral.services?.first(where: { $0.uuid == service }) else { message = "Wattune BLE service is missing."; return }
+        guard peripheral.identifier == self.peripheral?.identifier else { return }
+        if let error = error { failConnection(error.localizedDescription); return }
+        guard let found = peripheral.services?.first(where: { $0.uuid == service }) else { failConnection("Wattune BLE service is missing."); return }
         peripheral.discoverCharacteristics([CBUUID(string: BLEPacket.data), CBUUID(string: BLEPacket.control)], for: found)
     }
     func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
-        if let error = error { message = error.localizedDescription; return }
+        guard peripheral.identifier == self.peripheral?.identifier else { return }
+        if let error = error { failConnection(error.localizedDescription); return }
         controlCharacteristic = service.characteristics?.first { $0.uuid == CBUUID(string: BLEPacket.control) }
         guard controlCharacteristic != nil, let data = service.characteristics?.first(where: { $0.uuid == CBUUID(string: BLEPacket.data) }) else {
-            message = "The adapter is missing the required Bluetooth characteristics."; return
+            failConnection("The adapter is missing the required Bluetooth characteristics."); return
         }
+        connectionStatus = "Bluetooth connected · enabling readings"
+        message = "Enabling readings. Complete pairing on your iPhone if prompted."
         peripheral.setNotifyValue(true, for: data)
     }
     func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic, error: Error?) {
-        if let error = error { message = "Pairing or subscription failed: \(error.localizedDescription)"; return }
+        guard peripheral.identifier == self.peripheral?.identifier,
+              characteristic.uuid == CBUUID(string: BLEPacket.data) else { return }
+        if let error = error { failConnection("Pairing or subscription failed: \(error.localizedDescription). Tap Find Wattune adapter to retry."); return }
         ready = characteristic.isNotifying && controlCharacteristic != nil
-        guard ready else { return }
+        guard ready else { failConnection("Readings are not enabled. Tap Find Wattune adapter to retry."); return }
+        cancelTimeout()
+        connectionStatus = "Bluetooth connected"
         message = "Connected. Waiting for adapter status…"
         if let abandoned = UserDefaults.standard.object(forKey: "Wattune.abandonedStream") as? NSNumber {
             send(5, stream: abandoned.uint32Value)
@@ -145,9 +240,11 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
         } else { send(3, stream: 0) }
     }
     func peripheral(_ peripheral: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: Error?) {
+        guard peripheral.identifier == self.peripheral?.identifier else { return }
         if let error = error { message = "Bluetooth command failed: \(error.localizedDescription). The journal is preserved." }
     }
     func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
+        guard peripheral.identifier == self.peripheral?.identifier else { return }
         if let error = error { message = error.localizedDescription; return }
         guard characteristic.uuid == CBUUID(string: BLEPacket.data), let bytes = characteristic.value else { return }
         do {
