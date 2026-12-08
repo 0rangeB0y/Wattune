@@ -1,3 +1,28 @@
+WATTUNE 0.3.2 - LOSSLESS BLUETOOTH PACKING AND BOUNDED COMMANDS
+The A0 can now group up to 16 readings into one independent compact frame.
+Repeated stream/sequence/time fields are shared; millisecond time deltas and
+original raw measurement bytes are retained exactly. The phone expands each
+frame back to existing 20-byte v2 journal packets. Importers need no upgrade.
+The app explicitly opts in after each secured connection. Old apps continue
+receiving individual v2 packets; low negotiated MTU also uses that fallback.
+
+There is at most one Bluetooth write-with-response outstanding. Waiting
+cumulative ACKs coalesce to the newest durable sequence, STOP has priority,
+and the last ACK of a completed stream precedes starting another stream.
+The unchanged 2048-reading buffer and fixed-rate simulations still expose
+any overload. No sampling-rate reduction is presented as a throughput fix.
+
+The 62-channel payload is 1240 bytes as individual readings, 554 bytes with
+four-reading groups, or 362 bytes with sixteen-reading groups (before BLE
+overhead). These are calculated encoding sizes, not measured phone throughput.
+
+On the Mac: git pull, then run the Wattune scheme on the connected iPhone in
+Xcode. Pure protocol/queue tests can be run with `cd ios` then `swift test`.
+Retest USB-only simulation at 200 readings/sec for 45 seconds. Stop/save and
+let Drive upload. Verify zero missing readings, a bounded buffer, prompt
+stopping, and the compact-frame metrics before moving to the parked car.
+The iPhone build and new Swift tests have not yet run on this Windows host.
+
 WATTUNE 0.3.1 — ADAPTER HANDSHAKE AND STOP RECOVERY
 The A0 control characteristic still requires encrypted MITM-protected writes.
 A successful write that passed that GATT permission now confirms the current
@@ -49,7 +74,7 @@ estimate requires fresh airflow and RPM and retains its estimated label.
 
 THROUGHPUT
 BLE v2 still uses 20-byte notifications, even at minimum ATT MTU 23. Up to
-32 readings can be in flight. The phone appends small journal batches,
+64 readings can be in flight. The phone appends small journal batches,
 flushes them to disk, then cumulatively acknowledges saved readings. It
 limits UI refreshes and retains a bounded replay cache. Recovery reads the
 journal incrementally instead of loading every line into memory at once.

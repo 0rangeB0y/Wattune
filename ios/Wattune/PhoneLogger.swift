@@ -34,6 +34,13 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
     @Published var throttled = false
     @Published var displayTime = Date()
     private var adapterVersion: UInt8 = 2
+    private var controlOutbox = ControlOutbox()
+    private var commandStartedAt: Double?
+    private var maximumCommandMs = 0.0
+    private var maximumSaveMs = 0.0
+    private var maximumQueuedCommands = 0
+    private var notificationCount = 0
+    private var maximumFrameSamples = 0
     private var transportReady = false
     private var progress = AdapterProgress()
     private var lastProbe = 0.0
@@ -68,7 +75,9 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
         attempt += 1
         connectionTimeout?.cancel(); connectionTimeout = nil
     }
+    private func resetControlWrites() { controlOutbox.reset(); commandStartedAt = nil }
     private func failConnection(_ detail: String) {
+        resetControlWrites()
         cancelTimeout(); ready = false; controlCharacteristic = nil; wantConnection = false
         transportReady = false; adapterStatusConfirmed = false
         connectionStatus = "Bluetooth setup incomplete"
@@ -89,6 +98,7 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
         DispatchQueue.main.asyncAfter(deadline: .now() + 30, execute: timeout)
     }
     private func discover(_ device: CBPeripheral) {
+        resetControlWrites()
         ready = false; controlCharacteristic = nil
         transportReady = false; adapterStatusConfirmed = false; progress.lastStatusAt = nil
         device.delegate = self
@@ -117,6 +127,11 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
     }
     private func checkProgress() {
         let now = ProcessInfo.processInfo.systemUptime
+        if let began = commandStartedAt, now - began >= 5 {
+            failConnection("A Bluetooth command stalled. The local recording is preserved. Reconnect the adapter to continue.")
+            if let peripheral = peripheral { central.cancelPeripheralConnection(peripheral) }
+            return
+        }
         if transportReady && !progress.fresh(at: now) {
             ready = false; adapterStatusConfirmed = false
             if now - lastProbe >= 2 {
@@ -142,6 +157,7 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
         let begin = ProcessInfo.processInfo.systemUptime
         try journal.flush() // ACK only after every preceding journal write is durable.
         measuredSaveLatency = (ProcessInfo.processInfo.systemUptime - begin) * 1000
+        maximumSaveMs = max(maximumSaveMs, measuredSaveLatency)
         send(4, stream: journal.stream, sequence: pendingACK)
         pendingACK = 0; pendingPackets = 0; lastFlush = ProcessInfo.processInfo.systemUptime
     }
@@ -222,6 +238,7 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
             stopTimedOut = false; progress.startAt = ProcessInfo.processInfo.systemUptime; progress.stopAt = nil
             latest = [:]; readings = [:]; lastTicks = [:]; pendingACK = 0; pendingPackets = 0
             rateCount = 0; rateStart = ProcessInfo.processInfo.systemUptime; rateFirst = nil; rateLast = nil
+            notificationCount = 0; maximumFrameSamples = 0; maximumCommandMs = 0; maximumSaveMs = 0; maximumQueuedCommands = 0
             lastReceipt = nil; measuredMaxGap = 0; maxReceiptGap = 0; adapterClockTick = 0; adapterClockReceived = Date(); buffered = 0; readErrors = 0; saveLatencyMs = 0
             send(stressRate == nil ? 1 : 6, stream: stream, sequence: stressRate ?? 0)
             message = stressRate == nil ? "Checking ECU software and supported measurements…" : "Starting SIMULATED throughput test. No phone-initiated vehicle reads."
@@ -246,12 +263,21 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
         guard let journal = journal else { return }
         do {
             try flushACK()
-            _ = try journal.finish(interrupted: interrupted)
+            _ = try journal.finish(interrupted: interrupted, transport: [
+                "notification_count": notificationCount, "maximum_samples_per_notification": maximumFrameSamples,
+                "maximum_command_response_ms": maximumCommandMs, "maximum_save_ms": maximumSaveMs,
+                "maximum_pending_commands": maximumQueuedCommands
+            ])
             if interrupted {
                 // Persist cleanup so a disconnected adapter can be reused later.
                 // A previous stream identifier cannot clear a different stream.
                 UserDefaults.standard.set(NSNumber(value: journal.stream), forKey: "Wattune.abandonedStream")
                 send(5, stream: journal.stream)
+            } else {
+                // The file may finish before the final ATT write response. Keep
+                // its durable ACK available if the link drops at that instant.
+                UserDefaults.standard.set(NSNumber(value: journal.stream), forKey: "Wattune.finishedStream")
+                UserDefaults.standard.set(NSNumber(value: journal.lastSequence), forKey: "Wattune.finishedSequence")
             }
             publishReadings()
             self.journal = nil; recording = false; stopping = false; refreshFiles()
@@ -261,11 +287,22 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
         } catch { message = "Could not finish saving: \(error.localizedDescription)" }
     }
     private func send(_ op: UInt8, stream: UInt32, sequence: UInt32 = 0) {
-        guard let peripheral = peripheral, let characteristic = controlCharacteristic, transportReady else { return }
-        peripheral.writeValue(BLEPacket.command(op, stream: stream, sequence: sequence, version: adapterVersion), for: characteristic, type: .withResponse)
+        guard transportReady else { return }
+        guard controlOutbox.enqueue(ControlCommand(op: op, stream: stream, sequence: sequence, version: adapterVersion)) else {
+            message = "Bluetooth command queue is full. Reconnect before continuing."; return
+        }
+        maximumQueuedCommands = max(maximumQueuedCommands, controlOutbox.pendingCount)
+        pumpControlWrites()
+    }
+    private func pumpControlWrites() {
+        guard transportReady, let peripheral = peripheral, peripheral.state == .connected,
+              let characteristic = controlCharacteristic, let command = controlOutbox.next() else { return }
+        commandStartedAt = ProcessInfo.processInfo.systemUptime
+        peripheral.writeValue(command.bytes, for: characteristic, type: .withResponse)
     }
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
         guard central.state == .poweredOn else {
+            resetControlWrites()
             cancelTimeout(); ready = false; controlCharacteristic = nil
             transportReady = false; adapterStatusConfirmed = false
             connectionStatus = "Bluetooth unavailable"
@@ -299,6 +336,7 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
     }
     func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
         guard peripheral.identifier == self.peripheral?.identifier else { return }
+        resetControlWrites()
         cancelTimeout(); ready = false; controlCharacteristic = nil
         transportReady = false; adapterStatusConfirmed = false
         // Preserve explicit setup errors instead of masking them with scanning.
@@ -336,6 +374,12 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
         lastProbe = ProcessInfo.processInfo.systemUptime
         connectionStatus = "Bluetooth connected · waiting for adapter"
         message = "Connected. Waiting for adapter status…"
+        send(7, stream: 0, sequence: 1) // Opt into lossless compact envelopes; old firmware ignores this.
+        if journal == nil,
+           let savedStream = UserDefaults.standard.object(forKey: "Wattune.finishedStream") as? NSNumber,
+           let savedSequence = UserDefaults.standard.object(forKey: "Wattune.finishedSequence") as? NSNumber {
+            send(4, stream: savedStream.uint32Value, sequence: savedSequence.uint32Value)
+        }
         if let abandoned = UserDefaults.standard.object(forKey: "Wattune.abandonedStream") as? NSNumber {
             send(5, stream: abandoned.uint32Value)
         }
@@ -345,54 +389,27 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
         } else { send(3, stream: 0) }
     }
     func peripheral(_ peripheral: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: Error?) {
-        guard peripheral.identifier == self.peripheral?.identifier else { return }
-        if let error = error { message = "Bluetooth command failed: \(error.localizedDescription). The journal is preserved." }
+        guard peripheral.identifier == self.peripheral?.identifier,
+              characteristic.uuid == CBUUID(string: BLEPacket.control), controlOutbox.inFlight != nil else { return }
+        if let began = commandStartedAt { maximumCommandMs = max(maximumCommandMs, (ProcessInfo.processInfo.systemUptime - began) * 1000) }
+        controlOutbox.completed(); commandStartedAt = nil
+        if let error = error {
+            failConnection("Bluetooth command failed: \(error.localizedDescription). The journal is preserved.")
+            central.cancelPeripheralConnection(peripheral); return
+        }
+        pumpControlWrites()
     }
     func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
         guard peripheral.identifier == self.peripheral?.identifier else { return }
         if let error = error { message = error.localizedDescription; return }
         guard characteristic.uuid == CBUUID(string: BLEPacket.data), let bytes = characteristic.value else { return }
         do {
-            let packet = try BLEPacket(bytes)
-            adapterVersion = packet.version
-            if packet.kind == 2 {
-                progress.status(at: ProcessInfo.processInfo.systemUptime, matchingRecording: packet.stream == journal?.stream)
-                simulated = packet.demo; adapterStatusConfirmed = true; ready = transportReady && packet.version == 2
-                cancelTimeout(); connectionStatus = "Bluetooth connected · adapter responding"
-                adapterActive = packet.active; buffered = packet.buffered; readErrors = packet.readErrors; throttled = packet.throttled
-                identityStatus = packet.demo ? "Simulation: no vehicle identity" : ["ECU software not checked", "Checking ECU software…", "ECU software matched · VIN not verified", "ECU software mismatch · VW reads disabled", "ECU software unavailable · VW reads disabled"][Int(packet.identity)]
-            }
-            guard let journal = journal else {
-                if packet.kind == 2 { message = packet.active ? "Adapter has an existing stream. Recover its recording before starting another." : (packet.demo ? "Adapter ready. Simulation mode is selected." : "Adapter ready. Record all supported measurements or run a simulated throughput test.") }
-                return
-            }
-            // Ignore a status already queued before START. The requested stream
-            // identifier prevents old data being assigned to a new phone session.
-            if journal.lastStatus == nil && packet.stream != journal.stream { return }
-            let added = try journal.accept(packet)
-            if packet.tick >= adapterClockTick { adapterClockTick = packet.tick; adapterClockReceived = Date() }
-            if packet.kind == 1 {
-                pendingACK = max(pendingACK, packet.sequence); pendingPackets += 1
-                if added, let definition = packet.definition {
-                    let now = ProcessInfo.processInfo.systemUptime
-                    let interval = lastTicks[definition.id].map { Double(packet.tick - $0) / 1000 }
-                    lastTicks[definition.id] = packet.tick
-                    latest[definition.id] = LiveMeasurement(value: packet.value, received: Date(), tick: packet.tick, interval: interval)
-                    if let previous = lastReceipt { measuredMaxGap = max(measuredMaxGap, now - previous) }
-                    lastReceipt = now; rateCount += 1
-                    if rateFirst == nil { rateFirst = (packet.sequence, packet.tick) }
-                    rateLast = (packet.sequence, packet.tick)
-                }
-            }
-            if pendingPackets >= 8 || ProcessInfo.processInfo.systemUptime - lastFlush >= 0.05 { try flushACK() }
-            if packet.kind == 2 {
-                if stopping {
-                    message = stopTimedOut ? "Stop not confirmed. Retry stop, or Save as interrupted." : "Stopping and saving buffered readings…"
-                } else {
-                    message = journal.count == 0 && packet.active ? "Waiting for supported readings. Check ignition and the adapter connection." : "\(packet.demo ? "SIMULATION — " : "")Recording locally. \(journal.missing) missing samples detected."
-                }
-            }
-            if journal.drained { finish(interrupted: !stopping) }
+            let packets = try BLEPacket.notification(bytes) // Validate the whole frame before saving any part.
+            notificationCount += 1
+            maximumFrameSamples = max(maximumFrameSamples, packets.filter { $0.kind == 1 }.count)
+            for packet in packets { try acceptPacket(packet) }
+            if pendingPackets >= 16 || ProcessInfo.processInfo.systemUptime - lastFlush >= 0.05 { try flushACK() }
+            if journal?.drained == true { finish(interrupted: !stopping) }
         } catch {
             message = "Recording paused: \(error.localizedDescription)"
             if let journal = journal { send(2, stream: journal.stream) }
@@ -400,4 +417,45 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
             // adapter buffer. User can reconnect or export the interrupted log.
         }
     }
+    private func acceptPacket(_ packet: BLEPacket) throws {
+        adapterVersion = packet.version
+        if packet.kind == 2 {
+            progress.status(at: ProcessInfo.processInfo.systemUptime, matchingRecording: packet.stream == journal?.stream, recordingActive: packet.active)
+            if packet.stream == journal?.stream && !packet.active { stopTimedOut = false }
+            simulated = packet.demo; adapterStatusConfirmed = true; ready = transportReady && packet.version == 2
+            cancelTimeout(); connectionStatus = "Bluetooth connected · adapter responding"
+            adapterActive = packet.active; buffered = packet.buffered; readErrors = packet.readErrors; throttled = packet.throttled
+            identityStatus = packet.demo ? "Simulation: no vehicle identity" : ["ECU software not checked", "Checking ECU software…", "ECU software matched · VIN not verified", "ECU software mismatch · VW reads disabled", "ECU software unavailable · VW reads disabled"][Int(packet.identity)]
+        }
+        guard let journal = journal else {
+            if packet.kind == 2 { message = packet.active ? "Adapter has an existing stream. Recover its recording before starting another." : (packet.demo ? "Adapter ready. Simulation mode is selected." : "Adapter ready. Record all supported measurements or run a simulated throughput test.") }
+            return
+        }
+        // Ignore a status already queued before START. The requested stream
+        // identifier prevents old data being assigned to a new phone session.
+        if journal.lastStatus == nil && packet.stream != journal.stream { return }
+        let added = try journal.accept(packet)
+        if packet.tick >= adapterClockTick { adapterClockTick = packet.tick; adapterClockReceived = Date() }
+        if packet.kind == 1 {
+            pendingACK = max(pendingACK, packet.sequence); pendingPackets += 1
+            if added, let definition = packet.definition {
+                let now = ProcessInfo.processInfo.systemUptime
+                let interval = lastTicks[definition.id].map { Double(packet.tick - $0) / 1000 }
+                lastTicks[definition.id] = packet.tick
+                latest[definition.id] = LiveMeasurement(value: packet.value, received: Date(), tick: packet.tick, interval: interval)
+                if let previous = lastReceipt { measuredMaxGap = max(measuredMaxGap, now - previous) }
+                lastReceipt = now; rateCount += 1
+                if rateFirst == nil { rateFirst = (packet.sequence, packet.tick) }
+                rateLast = (packet.sequence, packet.tick)
+            }
+        }
+        if packet.kind == 2 {
+            if stopping {
+                message = stopTimedOut ? "Stop not confirmed. Retry stop, or Save as interrupted." : "Stopping and saving buffered readings…"
+            } else {
+                message = journal.count == 0 && packet.active ? "Waiting for supported readings. Check ignition and the adapter connection." : "\(packet.demo ? "SIMULATION — " : "")Recording locally. \(journal.missing) missing samples detected."
+            }
+        }
+    }
+
 }

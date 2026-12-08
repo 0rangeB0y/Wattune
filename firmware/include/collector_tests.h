@@ -53,8 +53,8 @@ inline int runCollectorTests(unsigned& checks) {
     CHECK_WIDE(buffer.size()==12 && get32(buffer.front()->bytes+8)==9);
     CHECK_WIDE(!buffer.acknowledgeThrough(123,8));CHECK_WIDE(!buffer.acknowledgeThrough(123,99));
     CHECK_WIDE(buffer.front()->bytes[1]==2 && buffer.front()->bytes[16]==0x12);
-    Ring<64> transfer;
-    for(unsigned i=1;i<=64;i++)transfer.push(packetV2(1,1,123,i,i,raw,2));
+    Ring<128> transfer;
+    for(unsigned i=1;i<=128;i++)transfer.push(packetV2(1,1,123,i,i,raw,2));
     uint32_t sent=0;
     const auto* retry=nextNotification(transfer,sent);
     CHECK_WIDE(retry && get32(retry->bytes+8)==1);
@@ -63,9 +63,9 @@ inline int runCollectorTests(unsigned& checks) {
         const auto* p=nextNotification(transfer,sent);
         CHECK_WIDE(p && get32(p->bytes+8)==i);sent=i;
     }
-    CHECK_WIDE(nextNotification(transfer,sent)==nullptr && transfer.size()==64);
+    CHECK_WIDE(nextNotification(transfer,sent)==nullptr && transfer.size()==128);
     CHECK_WIDE(transfer.acknowledgeThrough(123,8));
-    CHECK_WIDE(get32(nextNotification(transfer,sent)->bytes+8)==33);
+    CHECK_WIDE(get32(nextNotification(transfer,sent)->bytes+8)==notificationWindow+1);
     CHECK_WIDE(get32(nextNotification(transfer,0)->bytes+8)==9); // reconnect resumes oldest retained
     // Deterministic 200/s producer with durable ACKs delayed 100 ms. This is a
     // scheduler regression test, not a measurement of real Bluetooth throughput.

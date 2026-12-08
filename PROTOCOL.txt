@@ -1,3 +1,41 @@
+COMPACT BLE ENVELOPE (app 0.3.2; journal wire remains v2)
+Negotiation: encrypted v2 control op 7, stream=0, sequence=1 opts into this
+format for the current connection only. Old firmware ignores the unknown
+op; old apps never opt in. Status remains a single 20-byte v2 packet.
+Local ATT MTU is 185; actual peer MTU bounds every outgoing notification.
+Fallback to ordinary v2 when no useful multi-reading frame fits.
+
+Envelope header (16 bytes):
+  0 magic 0x57; 1 envelope version 3; 2 source flags (only DEMO bit allowed);
+  3 sample count 1..16; 4..7 stream uint32 LE; 8..11 first sequence uint32 LE;
+  12..15 base elapsed milliseconds uint32 LE.
+Each record: channel uint8, elapsed offset uint16 LE, then that channel's
+1..4 original raw value bytes, unchanged and without v2 padding.
+Sequences are consecutive. Packer stops before any gap, source/stream change,
+backward time or offset above 65535 ms. Each frame is independently decodable;
+a lost frame cannot corrupt subsequent values. Receiver validates all records
+before accepting any; unknown channels, trailing/truncated bytes, sequence
+overflow, nonzero first offset and backward/out-of-range times are rejected.
+Max frame is 128 bytes (16 + 16*7); journal expands it to canonical v2 packets.
+Golden two-reading envelope (RPM 1000 at 100 ms, speed 42 at 105 ms):
+570301027856341201000000640000000100000fa00205002a
+
+Aggregation waits no more than 20 ms after the oldest unsent acquired reading
+while active; STOP draining adds no aggregation wait. Window is 64 retained
+readings, freed only by cumulative durable ACK. Retry after stack congestion
+is paced; stack acceptance alone is not a durable receipt. Phone queues at
+most one write-with-response plus one replaceable ACK and eight controls.
+STOP takes priority over waiting ACKs, but never overtakes its unsent START.
+DISCARD cancels its unsent start/stop/ACK; reconnect resets pending writes.
+A prior stream's final ACK precedes a new START. App flushes at 16 readings
+or 50 ms during notifications, with a 250 ms timer for sparse data.
+
+Session header records app_version and ble_transport; end footer may include
+transport diagnostics. Older importers ignore these additional metadata keys.
+Both uploaded stress recordings before this change failed (29.93% and 55.17%
+missing respectively). The user's exact Stop tap time in test 2 is uncertain;
+its 77-second acquisition duration alone does not prove delayed command handling.
+
 Wattune BLE v2 — 62-channel logging
 
 UUIDs and journal schema are unchanged. Each packet remains exactly 20 bytes.
@@ -29,7 +67,7 @@ Control: 10 bytes, version02, operation, stream uint32LE, argument uint32LE.
 START/STRESS require inactive, empty buffer. Malformed commands are ignored.
 The production image accepts only v2 controls; update the phone app first.
 
-Up to 32 notifications may be unacknowledged. The phone flushes durable batches
+Up to 64 readings may be unacknowledged. The phone flushes durable batches
 before cumulative ACK. Replay is deduplicated against the last4096 samples;
 the adapter buffer is2048. Gaps indicate lost readings, never filled values.
 Status is sent before data on START/RESUME and periodically. STOP completion

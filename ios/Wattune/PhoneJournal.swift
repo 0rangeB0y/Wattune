@@ -46,7 +46,9 @@ final class PhoneJournal {
         handle = try FileHandle(forWritingTo: url)
         try append(["type": "session", "schema": 1, "id": UUID().uuidString,
                     "created_utc": Self.timestamp(), "vehicle_profile": "jetta-gli",
-                    "label": String((label.isEmpty ? "Phone drive" : label).prefix(80)), "stream_id": stream])
+                    "label": String((label.isEmpty ? "Phone drive" : label).prefix(80)), "stream_id": stream,
+                    "app_version": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown",
+                    "ble_transport": "compact-v1-bounded-controls"])
     }
     private init(existing: URL) throws {
         url = existing
@@ -138,8 +140,8 @@ final class PhoneJournal {
         return try validate(packet)
     }
     func flush() throws { guard let handle = handle else { throw WireError.invalid("Recording is closed.") }; try handle.synchronize() }
-    func finish(interrupted: Bool) throws -> URL {
-        try append(["type": "end", "reason": interrupted ? "interrupted" : "stopped"])
+    func finish(interrupted: Bool, transport: [String: Any] = [:]) throws -> URL {
+        try append(["type": "end", "reason": interrupted ? "interrupted" : "stopped", "transport": transport])
         try handle?.close(); handle = nil
         let destination = Self.directory.appendingPathComponent("Wattune-\(UUID().uuidString).wattune")
         try FileManager.default.moveItem(at: url, to: destination)

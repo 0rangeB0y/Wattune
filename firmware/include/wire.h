@@ -56,7 +56,7 @@ public:
 };
 // Keep several durable phone batches in flight across BLE connection events.
 // This bounds transmission, not collection; samples stay in Ring until ACKed.
-constexpr size_t notificationWindow = 32;
+constexpr size_t notificationWindow = 64;
 template<size_t Capacity>
 const Packet* nextNotification(const Ring<Capacity>& samples, uint32_t sent) {
     for(size_t i=0;i<notificationWindow && i<samples.size();++i) {

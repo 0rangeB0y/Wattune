@@ -7,6 +7,7 @@
 #include <Preferences.h>
 #include <esp32-hal-rgb-led.h>
 #include "wire.h"
+#include "compact.h"
 
 #include "gateway.h"
 #include "collector.h"
@@ -14,6 +15,7 @@
 #include "bench_ecu.h"
 #include "gateway_tests.h"
 #include "collector_tests.h"
+#include "compact_tests.h"
 #else
 #include <driver/twai.h>
 #endif
@@ -25,8 +27,9 @@ const char* controlUUID="7bc01002-96ce-4cce-a5a0-8d567b11e001";
 BLECharacteristic* dataCharacteristic;
 BLE2902* dataSubscription;
 Ring<2048> samples;
-struct Command { uint8_t bytes[10]; };
+struct Command { uint8_t bytes[10];uint32_t connection; };
 QueueHandle_t commands;
+volatile uint32_t connectionGeneration=0;
 volatile bool connected=false, authenticated=false, needsAdvertising=false;
 volatile uint32_t authEvents=0, controlWrites=0, rejectedControls=0, queuedControls=0;
 volatile uint8_t authFailure=0;
@@ -35,6 +38,10 @@ uint32_t notifyAccepted=0, notifyFailed=0;
 bool lastNotifyAccepted=false;
 volatile uint16_t connectionInterval=0, connectionLatency=0;
 volatile uint8_t connectionUpdateStatus=255;
+volatile uint16_t peerMTU=23;
+volatile bool compactEnabled=false;
+uint32_t packedFrames=0, sentMeasurements=0, payloadBytes=0, notifyRetryAt=0;
+bool notifyBackoff=false;
 uint32_t passkey, stream, sequence=0, epoch=0, lastSample=0, lastSend=0;
 uint32_t lastStatus=0, lastContact=0, sentSequence=0;
 bool active=false, statusPending=false, streamSimulation=false;
@@ -101,6 +108,8 @@ void serviceVehicle(uint32_t now) {
                 Serial.printf("WATTUNE TRANSFER window=%u interval_us=%lu latency=%u update_status=%u accepted=%lu failed=%lu\n",
                     unsigned(notificationWindow),(unsigned long)connectionInterval*1250,connectionLatency,connectionUpdateStatus,
                     (unsigned long)notifyAccepted,(unsigned long)notifyFailed);
+                Serial.printf("WATTUNE PACKING mtu=%u enabled=%u frames=%lu measurements=%lu bytes=%lu\n",
+                    peerMTU,compactEnabled,(unsigned long)packedFrames,(unsigned long)sentMeasurements,(unsigned long)payloadBytes);
             }
             Frame f;
             if(!serialOverflow && parseUSB(serialLine,serialAt,f))gateway.usb(f,now);
@@ -128,7 +137,8 @@ void serviceVehicle(uint32_t now) {
 }
 uint32_t newStream() { uint32_t id; do { id=esp_random(); } while(!id); return id; }
 class ServerCallbacks : public BLEServerCallbacks {
-    void onConnect(BLEServer*) override { connected=true; authenticated=false; }
+    void onConnect(BLEServer*) override { ++connectionGeneration;connected=true; authenticated=false;compactEnabled=false;peerMTU=23; }
+    void onMtuChanged(BLEServer*,esp_ble_gatts_cb_param_t* param) override { peerMTU=param->mtu.mtu; }
     void onConnect(BLEServer* server, esp_ble_gatts_cb_param_t* param) override {
         connectionInterval=param->connect.conn_params.interval;
         connectionLatency=param->connect.conn_params.latency;
@@ -138,7 +148,7 @@ class ServerCallbacks : public BLEServerCallbacks {
         server->updateConnParams(param->connect.remote_bda,12,24,0,400);
     }
     void onDisconnect(BLEServer*) override {
-        connected=false; authenticated=false; needsAdvertising=true;
+        connected=false;++connectionGeneration; authenticated=false;compactEnabled=false; needsAdvertising=true;
     }
 };
 void gapDiagnostics(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_param_t* param) {
@@ -171,7 +181,7 @@ class ControlCallbacks : public BLECharacteristicCallbacks {
         // with onConnect and the application flag was reset. Do not weaken GATT
         // permissions or infer security from connection/subscription alone.
         authenticated=true;
-        Command command; memcpy(command.bytes, value.data(), 10);
+        Command command;command.connection=connectionGeneration; memcpy(command.bytes, value.data(), 10);
         if(xQueueSend(commands, &command, 0)==pdTRUE)++queuedControls;
         else ++rejectedControls; // only loop() mutates stream/buffer state
     }
@@ -183,15 +193,18 @@ class DataCallbacks : public BLECharacteristicCallbacks {
         lastNotifyAccepted=status==Status::SUCCESS_NOTIFY;
     }
 };
-bool notifyPacket(const Packet& p) {
+bool notifyBytes(const uint8_t* bytes,size_t length) {
     if(!connected || !authenticated || !dataSubscription->getNotifications())return false;
+    if(length>size_t(peerMTU-3))return false;
     lastNotifyAccepted=false;
-    dataCharacteristic->setValue(const_cast<uint8_t*>(p.bytes), packetSize);
+    dataCharacteristic->setValue(const_cast<uint8_t*>(bytes),length);
     dataCharacteristic->notify();
     ++notifications;
-    if(lastNotifyAccepted)++notifyAccepted;else ++notifyFailed;
+    if(lastNotifyAccepted) { ++notifyAccepted;payloadBytes+=length; }
+    else { ++notifyFailed;notifyRetryAt=millis();notifyBackoff=true; }
     return lastNotifyAccepted;
 }
+bool notifyPacket(const Packet& p) { return notifyBytes(p.bytes,packetSize); }
 void setup() {
     Serial.begin(1000000);
     neopixelWrite(2,0,12,0); // A0 WS2812B: dim green means powered, not ECU verified.
@@ -199,6 +212,7 @@ void setup() {
     delay(300);
     unsigned checks=0; int failed=runGatewayTests(checks);
     if(!failed)failed=runCollectorTests(checks);
+    if(!failed)failed=runCompactTests(checks);
     Serial.printf("WATTUNE BENCH SELFTEST %s checks=%u line=%d\n",failed?"FAIL":"PASS",checks,failed);
     if(failed)while(true)delay(1000);
     Serial.println("Wattune USB + BLE BENCH: CAN DISABLED; simulated ECU.");
@@ -225,6 +239,7 @@ void setup() {
     gateway.response=responseReceived;
     commands=xQueueCreate(16, sizeof(Command));
     BLEDevice::init(WATTUNE_BENCH ? "Wattune A0 BENCH" : "Wattune A0");
+    BLEDevice::setMTU(185);
     BLEDevice::setCustomGapHandler(gapDiagnostics);
     BLEDevice::setEncryptionLevel(ESP_BLE_SEC_ENCRYPT_MITM);
     BLEDevice::setSecurityCallbacks(new SecurityCallbacks());
@@ -256,6 +271,7 @@ void loop() {
     if (needsAdvertising) { needsAdvertising=false; BLEDevice::startAdvertising(); }
     Command command;
     while (xQueueReceive(commands, &command, 0)==pdTRUE) {
+        if(!connected || command.connection!=connectionGeneration)continue;
         const uint8_t op=command.bytes[1];
         const uint32_t requested=get32(command.bytes+2), ack=get32(command.bytes+6);
         if ((op==1 && ack==0 || op==6 && (ack==200 || ack==400)) && requested!=0) {
@@ -265,6 +281,9 @@ void loop() {
                 streamSimulation=op==6; simulationRate=op==6?ack:200; collector.reset();
             }
             statusPending=true; lastContact=now;
+        } else if (op==7 && requested==0 && ack==1) {
+            // Explicit opt-in on each secured connection. Old apps keep v2 frames.
+            compactEnabled=true;
         } else if (op==3) {
             statusPending=true; sentSequence=0; lastContact=now;
         } else if (requested==stream && op==2) {
@@ -288,7 +307,8 @@ void loop() {
         uint32_t producedTarget=uint64_t(uint32_t(now-epoch))*simulationRate/1000;
         for(unsigned i=0;i<4 && sequence<producedTarget;i++)simulatedSample(now);
     }
-    if (connected && authenticated) {
+    if (connected && authenticated && (!notifyBackoff || uint32_t(now-notifyRetryAt)>=10)) {
+        notifyBackoff=false;
         if (statusPending || uint32_t(now-lastStatus)>1000) {
             uint8_t health[]={uint8_t(streamSimulation?0:collector.identity),uint8_t(samples.size()),uint8_t(samples.size()>>8),uint8_t(collector.failures>255?255:collector.failures)};
             if(notifyPacket(packetV2(0,(streamSimulation?1:sourceFlag)|(active?2:0)|(!streamSimulation && collector.backpressure?4:0),stream,sequence,uint32_t(now-epoch)>86400000?86400000:now-epoch,health,4))) {
@@ -299,11 +319,19 @@ void loop() {
             }
         }
         if(uint32_t(now-lastProgress)>=500 && uint32_t(now-lastSend)>=500)sentSequence=0;
-        // Pipeline four phone batches; never discard a sample on stack acceptance.
+        // Pipeline durable batches; never discard a sample on stack acceptance.
         if(const Packet* p=nextNotification(samples,sentSequence)) {
-            if(notifyPacket(*p)) {
-                const uint32_t seq=get32(p->bytes+8);
+            // At most 20 ms of aggregation latency while acquiring. Drain without
+            // waiting after STOP. No downsampling or changes to raw value bytes.
+            if(compactEnabled && peerMTU>=32 && active && uint32_t(now-epoch-get32(p->bytes+12))<20) {
+                delay(2);return;
+            }
+            const auto packed=compactEnabled?compactNotification(samples,sentSequence,peerMTU-3):CompactFrame{};
+            const bool usePacked=packed.count>=2 && packed.size<packed.count*packetSize;
+            if(usePacked?notifyBytes(packed.bytes,packed.size):notifyPacket(*p)) {
+                const uint32_t seq=usePacked?packed.lastSequence:get32(p->bytes+8);
                 sentSequence=seq;if(seq>highestSent)highestSent=seq;lastSend=now;
+                sentMeasurements+=usePacked?packed.count:1;if(usePacked)++packedFrames;
             }
         }
     }

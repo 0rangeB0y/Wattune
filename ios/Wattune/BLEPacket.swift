@@ -8,9 +8,10 @@ struct AdapterProgress {
     var startAt: Double?
     var stopAt: Double?
     mutating func subscribed(at now: Double) { subscribedAt = now; lastStatusAt = nil }
-    mutating func status(at now: Double, matchingRecording: Bool) {
+    mutating func status(at now: Double, matchingRecording: Bool, recordingActive: Bool = true) {
         lastStatusAt = now
         if matchingRecording { startAt = nil }
+        if matchingRecording && !recordingActive { stopAt = nil }
     }
     mutating func finished() { startAt = nil; stopAt = nil }
     func fresh(at now: Double) -> Bool { lastStatusAt.map { now - $0 < 5 } ?? false }
@@ -23,6 +24,61 @@ struct AdapterProgress {
     }
 }
 
+struct ControlCommand: Equatable {
+    let op: UInt8
+    let stream: UInt32
+    var sequence: UInt32 = 0
+    var version: UInt8 = 2
+    var bytes: Data { BLEPacket.command(op, stream: stream, sequence: sequence, version: version) }
+}
+
+// Exactly one CoreBluetooth write-with-response at a time. A cumulative ACK
+// replaces an older waiting ACK; Stop never sits behind an ACK backlog.
+struct ControlOutbox {
+    private var commands = [ControlCommand]()
+    private var acknowledgement: ControlCommand?
+    private(set) var inFlight: ControlCommand?
+    var pendingCount: Int { commands.count + (acknowledgement == nil ? 0 : 1) }
+    mutating func reset() { commands = []; acknowledgement = nil; inFlight = nil }
+    @discardableResult mutating func enqueue(_ command: ControlCommand) -> Bool {
+        if command.op == 4 {
+            if let sent = inFlight, sent.op == 4, sent.stream == command.stream,
+               sent.version == command.version, sent.sequence >= command.sequence { return true }
+            if let waiting = acknowledgement, waiting.stream == command.stream,
+               waiting.version == command.version, waiting.sequence >= command.sequence { return true }
+            acknowledgement = command
+            return true
+        }
+        if inFlight == command || commands.contains(command) { return true }
+        guard commands.count < 8 else { return false }
+        if command.op == 5 {
+            if acknowledgement?.stream == command.stream { acknowledgement = nil }
+            commands.removeAll { $0.stream == command.stream && [1, 2, 6].contains($0.op) }
+        }
+        if command.op == 2 {
+            // Preserve an unsent START -> STOP pair; never start after stopping.
+            let afterStart = commands.lastIndex { $0.stream == command.stream && ($0.op == 1 || $0.op == 6) }.map { $0 + 1 } ?? 0
+            commands.insert(command, at: afterStart)
+        } else if command.op == 5 { commands.insert(command, at: 0) }
+        else { commands.append(command) }
+        return true
+    }
+    mutating func next() -> ControlCommand? {
+        guard inFlight == nil else { return nil }
+        if let command = commands.first, command.op == 1 || command.op == 6,
+           let ack = acknowledgement, ack.stream != command.stream {
+            // The previous stream's final ACK must clear its adapter buffer
+            // before a new START can succeed.
+            inFlight = ack; acknowledgement = nil
+        } else if !commands.isEmpty { inFlight = commands.removeFirst() }
+        else { inFlight = acknowledgement; acknowledgement = nil }
+        return inFlight
+    }
+    @discardableResult mutating func completed() -> ControlCommand? {
+        let result = inFlight; inFlight = nil; return result
+    }
+}
+
 enum WireError: LocalizedError {
     case invalid(String)
     var errorDescription: String? { if case let .invalid(message) = self { return message }; return nil }
@@ -31,6 +87,42 @@ struct BLEPacket {
     static let service = "7bc01000-96ce-4cce-a5a0-8d567b11e001"
     static let data = "7bc01001-96ce-4cce-a5a0-8d567b11e001"
     static let control = "7bc01002-96ce-4cce-a5a0-8d567b11e001"
+    // Envelope 3 losslessly expands to the same v2 packets already used by the
+    // journal/importer. No previous notification is needed to decode a frame.
+    static func notification(_ data: Data) throws -> [BLEPacket] {
+        let b = Array(data)
+        guard b.count >= 2 else { throw WireError.invalid("Truncated Bluetooth notification.") }
+        if b[1] != 3 { return [try BLEPacket(data)] }
+        guard b.count >= 20, b.count <= 128, b[0] == 0x57, b[2] & ~UInt8(1) == 0,
+              b[3] > 0, b[3] <= 16 else { throw WireError.invalid("Invalid packed reading header.") }
+        func u32(_ at: Int) -> UInt32 { (0..<4).reduce(UInt32(0)) { $0 | UInt32(b[at + $1]) << ($1 * 8) } }
+        let stream = u32(4), first = u32(8), tick = u32(12)
+        guard stream != 0, first != 0, UInt64(first) + UInt64(b[3]) - 1 <= UInt64(UInt32.max),
+              tick <= 86_400_000 else { throw WireError.invalid("Invalid packed stream or time.") }
+        var at = 16, previousDelta: UInt32 = 0
+        var packets = [BLEPacket]()
+        for index in 0..<Int(b[3]) {
+            guard at + 3 <= b.count, let definition = MeasurementDefinition.byID[b[at]] else {
+                throw WireError.invalid("Invalid packed measurement.")
+            }
+            let channel = b[at], delta = UInt32(b[at + 1]) | UInt32(b[at + 2]) << 8
+            at += 3
+            guard at + definition.width <= b.count, (index != 0 || delta == 0),
+                  delta >= previousDelta, UInt64(tick) + UInt64(delta) <= 86_400_000 else {
+                throw WireError.invalid("Invalid packed timestamp or value length.")
+            }
+            var raw: [UInt8] = [0x57, 2, channel, b[2]]
+            for value in [stream, first + UInt32(index), tick + delta] {
+                raw += (0..<4).map { UInt8(truncatingIfNeeded: value >> ($0 * 8)) }
+            }
+            raw += b[at..<(at + definition.width)]
+            raw += [UInt8](repeating: 0, count: 4 - definition.width)
+            packets.append(try BLEPacket(Data(raw)))
+            at += definition.width; previousDelta = delta
+        }
+        guard at == b.count else { throw WireError.invalid("Unexpected trailing packed data.") }
+        return packets
+    }
     let bytes: Data
     let version: UInt8
     let kind: UInt8
