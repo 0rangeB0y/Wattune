@@ -25,7 +25,7 @@ struct LoggerView: View {
         NavigationStack {
             List {
                 Section {
-                    Label(logger.simulated ? "Wireless prototype · simulation" : "Wireless car logger · all supported channels", systemImage: logger.simulated ? "testtube.2" : "car")
+                    Label(!logger.adapterStatusConfirmed ? "Wireless adapter · awaiting status" : (logger.simulated ? "Wireless prototype · simulation" : "Wireless car logger · all supported channels"), systemImage: !logger.adapterStatusConfirmed ? "antenna.radiowaves.left.and.right" : (logger.simulated ? "testtube.2" : "car"))
                         .foregroundStyle(.orange)
                     Text("Jetta GLI · 62 defined measurements").font(.headline)
                     Text(logger.message).font(.callout)
@@ -43,7 +43,7 @@ struct LoggerView: View {
                 Section("Recording") {
                     TextField("Recording name", text: $label).disabled(logger.recording)
                     if logger.recording {
-                        Button(logger.stopping ? "Finishing…" : "Stop and save") { logger.stop() }.disabled(logger.stopping)
+                        Button(logger.stopTimedOut ? "Retry stop" : (logger.stopping ? "Finishing…" : "Stop and save")) { logger.stop() }.disabled(logger.stopping && !logger.stopTimedOut)
                         Button("Save as interrupted") { logger.saveInterrupted() }
                         Text("Use interrupted save if the adapter cannot reconnect. Buffered readings may be missing.")
                             .font(.caption).foregroundStyle(.secondary)

@@ -1,5 +1,28 @@
 import Foundation
 
+// Bluetooth subscription alone is not evidence that the adapter is responding.
+struct AdapterProgress {
+    enum Problem: Equatable { case noStatus, statusLost, startUnconfirmed, stopUnconfirmed }
+    var subscribedAt: Double?
+    var lastStatusAt: Double?
+    var startAt: Double?
+    var stopAt: Double?
+    mutating func subscribed(at now: Double) { subscribedAt = now; lastStatusAt = nil }
+    mutating func status(at now: Double, matchingRecording: Bool) {
+        lastStatusAt = now
+        if matchingRecording { startAt = nil }
+    }
+    mutating func finished() { startAt = nil; stopAt = nil }
+    func fresh(at now: Double) -> Bool { lastStatusAt.map { now - $0 < 5 } ?? false }
+    func problem(at now: Double) -> Problem? {
+        if let stopAt = stopAt, now - stopAt >= 15 { return .stopUnconfirmed }
+        if let startAt = startAt, now - startAt >= 10 { return .startUnconfirmed }
+        if let lastStatusAt = lastStatusAt { return now - lastStatusAt >= 10 ? .statusLost : nil }
+        if let subscribedAt = subscribedAt, now - subscribedAt >= 10 { return .noStatus }
+        return nil
+    }
+}
+
 enum WireError: LocalizedError {
     case invalid(String)
     var errorDescription: String? { if case let .invalid(message) = self { return message }; return nil }

@@ -16,7 +16,9 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
     @Published var ready = false
     @Published var recording = false
     @Published var stopping = false
-    @Published var simulated = true
+    @Published var simulated = false
+    @Published var adapterStatusConfirmed = false
+    @Published var stopTimedOut = false
     @Published var samples = 0
     @Published var missing: UInt32 = 0
     @Published var files = [URL]()
@@ -32,6 +34,9 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
     @Published var throttled = false
     @Published var displayTime = Date()
     private var adapterVersion: UInt8 = 2
+    private var transportReady = false
+    private var progress = AdapterProgress()
+    private var lastProbe = 0.0
     private var latest = [UInt8: LiveMeasurement]()
     private var lastTicks = [UInt8: UInt32]()
     private var pendingACK: UInt32 = 0
@@ -65,6 +70,7 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
     }
     private func failConnection(_ detail: String) {
         cancelTimeout(); ready = false; controlCharacteristic = nil; wantConnection = false
+        transportReady = false; adapterStatusConfirmed = false
         connectionStatus = "Bluetooth setup incomplete"
         message = detail
     }
@@ -84,6 +90,7 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
     }
     private func discover(_ device: CBPeripheral) {
         ready = false; controlCharacteristic = nil
+        transportReady = false; adapterStatusConfirmed = false; progress.lastStatusAt = nil
         device.delegate = self
         connectionStatus = "Bluetooth connected · setting up"
         message = "Checking the adapter’s recording service…"
@@ -102,10 +109,33 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
         refreshFiles()
         uiTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
             self?.publishReadings()
+            self?.checkProgress()
             do { try self?.flushACK() } catch { self?.message = "Could not save readings: \(error.localizedDescription)" }
         }
         central = CBCentralManager(delegate: self, queue: nil,
             options: [CBCentralManagerOptionRestoreIdentifierKey: "Wattune.BLE.central.v1"])
+    }
+    private func checkProgress() {
+        let now = ProcessInfo.processInfo.systemUptime
+        if transportReady && !progress.fresh(at: now) {
+            ready = false; adapterStatusConfirmed = false
+            if now - lastProbe >= 2 {
+                send(3, stream: journal?.stream ?? 0); lastProbe = now
+            }
+        }
+        guard let problem = progress.problem(at: now) else { return }
+        switch problem {
+        case .stopUnconfirmed:
+            stopTimedOut = true
+            message = "The adapter has not confirmed the stop. Retry stop, or Save as interrupted to keep the local file. Buffered readings may be missing."
+        case .startUnconfirmed:
+            message = "The adapter did not confirm recording. Stop and save this attempt as interrupted, then reconnect."
+        case .noStatus, .statusLost:
+            if transportReady {
+                connectionStatus = "Bluetooth connected · adapter not responding"
+                message = "Bluetooth is connected, but adapter status is missing. Vehicle data collection has not been confirmed. Reconnect the adapter."
+            }
+        }
     }
     private func flushACK() throws {
         guard let journal = journal, pendingACK > 0 else { return }
@@ -175,6 +205,7 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
         if device.state == .connected { discover(device); return }
         ready = false; controlCharacteristic = nil
         connectionStatus = "Connecting to adapter"
+        transportReady = false; adapterStatusConfirmed = false
         message = "Connecting. Complete the iPhone pairing prompt if one appears."
         armConnectionTimeout(device)
         if device.state == .disconnected {
@@ -183,11 +214,12 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
     }
     func start(label: String, stressRate: UInt32? = nil) {
         guard adapterVersion == 2 else { message = "Update the adapter firmware before using the expanded logger."; return }
-        guard ready, journal == nil, !adapterActive else { message = "Connect an idle adapter before starting."; return }
+        guard ready, adapterStatusConfirmed, progress.fresh(at: ProcessInfo.processInfo.systemUptime), journal == nil, !adapterActive else { message = "Wait for a responding, idle adapter before starting."; return }
         do {
             let stream = UInt32.random(in: 1...UInt32.max)
             journal = try PhoneJournal(label: label, stream: stream)
             recording = true; stopping = false; samples = 0; missing = 0
+            stopTimedOut = false; progress.startAt = ProcessInfo.processInfo.systemUptime; progress.stopAt = nil
             latest = [:]; readings = [:]; lastTicks = [:]; pendingACK = 0; pendingPackets = 0
             rateCount = 0; rateStart = ProcessInfo.processInfo.systemUptime; rateFirst = nil; rateLast = nil
             lastReceipt = nil; measuredMaxGap = 0; maxReceiptGap = 0; adapterClockTick = 0; adapterClockReceived = Date(); buffered = 0; readErrors = 0; saveLatencyMs = 0
@@ -198,7 +230,8 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
     func stop() {
         guard let journal = journal else { return }
         stopping = true
-        if ready {
+        stopTimedOut = false; progress.stopAt = ProcessInfo.processInfo.systemUptime
+        if transportReady {
             send(2, stream: journal.stream)
             message = "Stopping and saving buffered readings…"
         } else {
@@ -206,7 +239,7 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
         }
     }
     func saveInterrupted() {
-        if ready, let journal = journal { send(2, stream: journal.stream) }
+        if transportReady, let journal = journal { send(2, stream: journal.stream) }
         finish(interrupted: true)
     }
     private func finish(interrupted: Bool) {
@@ -222,17 +255,19 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
             }
             publishReadings()
             self.journal = nil; recording = false; stopping = false; refreshFiles()
+            stopTimedOut = false; progress.finished()
             Task { @MainActor in DriveSync.shared.refresh() }
             message = journal.count == 0 ? "No measurements received. The empty session was saved; check the car connection and ignition before retrying." : (interrupted ? "Saved as interrupted. Missing data has not been filled in." : "Saved on your iPhone. Google Drive will upload it automatically when connected and enabled.")
         } catch { message = "Could not finish saving: \(error.localizedDescription)" }
     }
     private func send(_ op: UInt8, stream: UInt32, sequence: UInt32 = 0) {
-        guard let peripheral = peripheral, let characteristic = controlCharacteristic, ready else { return }
+        guard let peripheral = peripheral, let characteristic = controlCharacteristic, transportReady else { return }
         peripheral.writeValue(BLEPacket.command(op, stream: stream, sequence: sequence, version: adapterVersion), for: characteristic, type: .withResponse)
     }
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
         guard central.state == .poweredOn else {
             cancelTimeout(); ready = false; controlCharacteristic = nil
+            transportReady = false; adapterStatusConfirmed = false
             connectionStatus = "Bluetooth unavailable"
             message = central.state == .unauthorized ? "Allow Bluetooth access in Settings." : "Bluetooth is unavailable. Any saved phone readings remain on disk."
             return
@@ -265,6 +300,7 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
     func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
         guard peripheral.identifier == self.peripheral?.identifier else { return }
         cancelTimeout(); ready = false; controlCharacteristic = nil
+        transportReady = false; adapterStatusConfirmed = false
         // Preserve explicit setup errors instead of masking them with scanning.
         if wantConnection && central.state == .poweredOn {
             connect(peripheral)
@@ -293,10 +329,12 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
         guard peripheral.identifier == self.peripheral?.identifier,
               characteristic.uuid == CBUUID(string: BLEPacket.data) else { return }
         if let error = error { failConnection("Pairing or subscription failed: \(error.localizedDescription). Tap Find Wattune adapter to retry."); return }
-        ready = characteristic.isNotifying && controlCharacteristic != nil
-        guard ready else { failConnection("Readings are not enabled. Tap Find Wattune adapter to retry."); return }
-        cancelTimeout()
-        connectionStatus = "Bluetooth connected"
+        transportReady = characteristic.isNotifying && controlCharacteristic != nil
+        guard transportReady else { failConnection("Readings are not enabled. Tap Find Wattune adapter to retry."); return }
+        ready = false; adapterStatusConfirmed = false
+        progress.subscribed(at: ProcessInfo.processInfo.systemUptime)
+        lastProbe = ProcessInfo.processInfo.systemUptime
+        connectionStatus = "Bluetooth connected · waiting for adapter"
         message = "Connected. Waiting for adapter status…"
         if let abandoned = UserDefaults.standard.object(forKey: "Wattune.abandonedStream") as? NSNumber {
             send(5, stream: abandoned.uint32Value)
@@ -316,8 +354,11 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
         guard characteristic.uuid == CBUUID(string: BLEPacket.data), let bytes = characteristic.value else { return }
         do {
             let packet = try BLEPacket(bytes)
-            adapterVersion = packet.version; simulated = packet.demo
+            adapterVersion = packet.version
             if packet.kind == 2 {
+                progress.status(at: ProcessInfo.processInfo.systemUptime, matchingRecording: packet.stream == journal?.stream)
+                simulated = packet.demo; adapterStatusConfirmed = true; ready = transportReady && packet.version == 2
+                cancelTimeout(); connectionStatus = "Bluetooth connected · adapter responding"
                 adapterActive = packet.active; buffered = packet.buffered; readErrors = packet.readErrors; throttled = packet.throttled
                 identityStatus = packet.demo ? "Simulation: no vehicle identity" : ["ECU software not checked", "Checking ECU software…", "ECU software matched · VIN not verified", "ECU software mismatch · VW reads disabled", "ECU software unavailable · VW reads disabled"][Int(packet.identity)]
             }
@@ -345,7 +386,11 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
             }
             if pendingPackets >= 8 || ProcessInfo.processInfo.systemUptime - lastFlush >= 0.05 { try flushACK() }
             if packet.kind == 2 {
-                message = journal.count == 0 && packet.active ? "Waiting for supported readings. Check ignition and the adapter connection." : "\(packet.demo ? "SIMULATION — " : "")Recording locally. \(journal.missing) missing samples detected."
+                if stopping {
+                    message = stopTimedOut ? "Stop not confirmed. Retry stop, or Save as interrupted." : "Stopping and saving buffered readings…"
+                } else {
+                    message = journal.count == 0 && packet.active ? "Waiting for supported readings. Check ignition and the adapter connection." : "\(packet.demo ? "SIMULATION — " : "")Recording locally. \(journal.missing) missing samples detected."
+                }
             }
             if journal.drained { finish(interrupted: !stopping) }
         } catch {

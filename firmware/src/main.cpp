@@ -5,6 +5,7 @@
 #include <BLE2902.h>
 #include <BLESecurity.h>
 #include <Preferences.h>
+#include <esp32-hal-rgb-led.h>
 #include "wire.h"
 
 #include "gateway.h"
@@ -22,10 +23,14 @@ const char* serviceUUID="7bc01000-96ce-4cce-a5a0-8d567b11e001";
 const char* dataUUID="7bc01001-96ce-4cce-a5a0-8d567b11e001";
 const char* controlUUID="7bc01002-96ce-4cce-a5a0-8d567b11e001";
 BLECharacteristic* dataCharacteristic;
+BLE2902* dataSubscription;
 Ring<2048> samples;
 struct Command { uint8_t bytes[10]; };
 QueueHandle_t commands;
 volatile bool connected=false, authenticated=false, needsAdvertising=false;
+volatile uint32_t authEvents=0, controlWrites=0, rejectedControls=0, queuedControls=0;
+volatile uint8_t authFailure=0;
+uint32_t notifications=0;
 uint32_t passkey, stream, sequence=0, epoch=0, lastSample=0, lastSend=0;
 uint32_t lastStatus=0, lastContact=0, sentSequence=0;
 bool active=false, statusPending=false, streamSimulation=false;
@@ -86,6 +91,9 @@ void serviceVehicle(uint32_t now) {
                     WATTUNE_BENCH?"bench":"live",(unsigned long)gateway.completed,
                     (unsigned long)gateway.timeouts,(unsigned long)gateway.rejected,
                     (unsigned long)samples.dropped,active,collector.identity,unsigned(samples.size()));
+                Serial.printf("WATTUNE BLE connected=%u authenticated=%u subscribed=%u auth_events=%lu auth_failure=%u writes=%lu rejected=%lu queued=%lu notifications=%lu\n",
+                    connected,authenticated,dataSubscription && dataSubscription->getNotifications(),(unsigned long)authEvents,authFailure,
+                    (unsigned long)controlWrites,(unsigned long)rejectedControls,(unsigned long)queuedControls,(unsigned long)notifications);
             }
             Frame f;
             if(!serialOverflow && parseUSB(serialLine,serialAt,f))gateway.usb(f,now);
@@ -124,23 +132,34 @@ class SecurityCallbacks : public BLESecurityCallbacks {
     bool onConfirmPIN(uint32_t) override { return false; } // display-only passkey entry
     bool onSecurityRequest() override { return true; }
     void onAuthenticationComplete(esp_ble_auth_cmpl_t result) override {
+        ++authEvents; authFailure=result.success?0:result.fail_reason;
         authenticated=result.success;
     }
 };
 class ControlCallbacks : public BLECharacteristicCallbacks {
     void onWrite(BLECharacteristic* characteristic) override {
         auto value=characteristic->getValue();
-        if (!authenticated || value.size()!=10 || uint8_t(value[0])!=2) return;
+        ++controlWrites;
+        if (!connected || value.size()!=10 || uint8_t(value[0])!=2) { ++rejectedControls; return; }
+        // Bluedroid delivers this callback only after the control characteristic's
+        // ESP_GATT_PERM_WRITE_ENC_MITM check. A successful secured write is proof
+        // of this link's encryption, even if the GAP authentication callback raced
+        // with onConnect and the application flag was reset. Do not weaken GATT
+        // permissions or infer security from connection/subscription alone.
+        authenticated=true;
         Command command; memcpy(command.bytes, value.data(), 10);
-        xQueueSend(commands, &command, 0); // only loop() mutates stream/buffer state
+        if(xQueueSend(commands, &command, 0)==pdTRUE)++queuedControls;
+        else ++rejectedControls; // only loop() mutates stream/buffer state
     }
 };
 void notifyPacket(const Packet& p) {
     dataCharacteristic->setValue(const_cast<uint8_t*>(p.bytes), packetSize);
     dataCharacteristic->notify();
+    ++notifications;
 }
 void setup() {
     Serial.begin(1000000);
+    neopixelWrite(2,0,12,0); // A0 WS2812B: dim green means powered, not ECU verified.
 #if WATTUNE_BENCH
     delay(300);
     unsigned checks=0; int failed=runGatewayTests(checks);
@@ -184,6 +203,7 @@ void setup() {
     auto* service=server->createService(serviceUUID);
     dataCharacteristic=service->createCharacteristic(dataUUID, BLECharacteristic::PROPERTY_NOTIFY);
     auto* descriptor=new BLE2902();
+    dataSubscription=descriptor;
     descriptor->setAccessPermissions(ESP_GATT_PERM_READ_ENCRYPTED | ESP_GATT_PERM_WRITE_ENCRYPTED);
     dataCharacteristic->addDescriptor(descriptor);
     auto* control=service->createCharacteristic(controlUUID, BLECharacteristic::PROPERTY_WRITE);

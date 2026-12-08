@@ -2,6 +2,35 @@ import XCTest
 @testable import WattuneWire
 
 final class WireTests: XCTestCase {
+    func testSubscriptionIsNotAConfirmedAdapter() {
+        var progress = AdapterProgress()
+        progress.subscribed(at: 0)
+        XCTAssertFalse(progress.fresh(at: 1))
+        XCTAssertNil(progress.problem(at: 9))
+        XCTAssertEqual(progress.problem(at: 10), .noStatus)
+        progress.status(at: 11, matchingRecording: false)
+        XCTAssertTrue(progress.fresh(at: 12))
+        XCTAssertFalse(progress.fresh(at: 16))
+        XCTAssertEqual(progress.problem(at: 21), .statusLost)
+    }
+    func testOldStatusCannotConfirmNewRecording() {
+        var progress = AdapterProgress()
+        progress.startAt = 5
+        progress.status(at: 14, matchingRecording: false)
+        XCTAssertEqual(progress.problem(at: 15), .startUnconfirmed)
+        progress.status(at: 16, matchingRecording: true)
+        XCTAssertNil(progress.startAt)
+        XCTAssertNil(progress.problem(at: 16))
+    }
+    func testFinishingHasBoundedWaitEvenWithContinuingStatus() {
+        var progress = AdapterProgress()
+        progress.stopAt = 20
+        progress.status(at: 34, matchingRecording: true)
+        XCTAssertNil(progress.problem(at: 34))
+        XCTAssertEqual(progress.problem(at: 35), .stopUnconfirmed)
+        progress.finished()
+        XCTAssertNil(progress.problem(at: 35))
+    }
     func testPythonAndFirmwareGoldenVector() throws {
         let packet = try BLEPacket(XCTUnwrap(Data(hex: "570101017856341201000000640000000c020fa0")))
         XCTAssertEqual(packet.value, 1000)

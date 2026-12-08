@@ -1,6 +1,22 @@
+WATTUNE 0.3.1 — ADAPTER HANDSHAKE AND STOP RECOVERY
+The A0 control characteristic still requires encrypted MITM-protected writes.
+A successful write that passed that GATT permission now confirms the current
+secured connection instead of being discarded by a stale application flag.
+USB WATTUNE? includes Bluetooth/authentication/subscription/command counters.
+The dim green A0 LED means power only; it does not verify ECU communication.
+
+The iPhone waits for an actual status packet before enabling Record. It labels
+an unconfirmed connection as awaiting status, not simulation. Missing status
+or unconfirmed recording commands are reported explicitly. After 15 seconds
+without completing a stop, Retry stop and Save as interrupted remain available.
+Saving as interrupted can omit readings still in the adapter's RAM buffer.
+Update the iPhone from Xcode after pulling this repository. New Swift recovery
+tests are included; they still need execution on a Mac. The adapter application
+was installed and its phone handshake verified with the car unplugged.
+Real-car collection remains unverified after this correction.
 GOOGLE DRIVE FLOW — VERSION 0.3
 Automatic uploads and Windows imports are available after one-time setup.
-See GOOGLE_DRIVE_SETUP.txt. The Google account has not been connected yet.
+See GOOGLE_DRIVE_SETUP.txt for the configured account and setup details.
 This update adds GoogleSignIn-iOS 10.1.0 through Swift Package Manager.
 Build/run in Xcode and validate a simulated upload before using it for car logs.
 
