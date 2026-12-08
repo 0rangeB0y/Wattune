@@ -50,6 +50,9 @@ struct LoggerView: View {
                     }
                     if logger.recording {
                         Button(logger.stopTimedOut ? "Retry stop" : (logger.stopping ? "Finishing…" : "Stop and save")) { logger.stop() }.disabled(logger.stopping && !logger.stopTimedOut)
+                        if logger.stopping && logger.automaticSegments {
+                            Button("End recording after this save") { logger.stop() }
+                        }
                         Button("Save as interrupted") { logger.saveInterrupted() }
                         Text("Use interrupted save if the adapter cannot reconnect. Buffered readings may be missing.")
                             .font(.caption).foregroundStyle(.secondary)
