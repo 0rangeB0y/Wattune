@@ -1,3 +1,45 @@
+ORDERED ENVELOPE v4 (app 0.3.3; stored journal wire remains v2)
+Negotiation: send encrypted op7/stream0/sequence1 for v3 fallback, then
+op7/stream0/sequence2 to prefer v4. Old firmware ignores the second request.
+New firmware resets mode on reconnect. Old apps still receive v2 or v3.
+At insufficient ATT MTU the ordinary 20-byte v2 fallback remains available.
+
+Header bytes 0..15: 0x57,4,sourceFlags,count,streamLE32,firstSequenceLE32,
+baseTickLE32. DEMO is the only source flag. Count is 1..16.
+Byte16: bits0..4 = timestamp offset bit width (0..16), bits5..6 = value mode
+(0 raw, 1 unsigned-width packing, 2 frame-of-reference), bit7 = permutation.
+Byte17: bitmap of eight nonempty banks of sixteen stable channel slots.
+Each present bank then contributes a uint16 LE presence mask, bank order 0..7.
+Slot = bank*16 + bit + 1, so 128 slots exist. Zero masks and unknown slots
+are rejected. Present slot count must equal header count. No channel IDs
+occur in individual records. Envelope v4 fixes this layout; existing slot
+meanings are immutable. Unsupported new slots require updated definitions.
+
+Remaining bits are MSB-first, across byte boundaries. For each native value
+width PRESENT in the frame (1,2,3,4 bytes in ascending order): mode1/2 stores
+6 bits for the selected width (0..native*8); mode2 additionally stores a base
+using native*8 bits. Mode0 has implicit full width and zero base. Mode1 has
+zero base. The encoder chooses the shortest full message; ties prefer mode0.
+
+Records are in ascending slot order. If permutation is set, each begins with
+ceil(log2(count)) bits for its original acquisition position. Positions must
+be unique and cover 0..count-1. Without permutation position equals slot rank.
+For positions other than zero, next are timestampWidth bits of milliseconds
+from baseTick; position0 has implicit offset0. Next are the selected value
+width bits. Add the native-width base, reject overflow, and restore original
+raw bytes big-endian. Restore original acquisition order before journaling;
+sequence = firstSequence + position. Reject backward acquisition time,
+unknown modes, count/sequence/time overflow, trailing bytes or nonzero final
+padding. Maximum frame 182 bytes; maximum sample span 65535 ms.
+
+Packer stops a prefix before a duplicate channel, stream/source change,
+sequence gap or unsupported time span. It never fills missing slots. It
+chooses the longest fitting prefix and retains samples until durable ACK.
+Aggregation latency budget and 2048-reading buffer are unchanged.
+
+Every frame has complete decoding state. The codec adds no vehicle commands
+and changes neither the CAN scheduler nor the measurement definitions.
+
 COMPACT BLE ENVELOPE (app 0.3.2; journal wire remains v2)
 Negotiation: encrypted v2 control op 7, stream=0, sequence=1 opts into this
 format for the current connection only. Old firmware ignores the unknown

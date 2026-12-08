@@ -40,6 +40,7 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
     private var maximumSaveMs = 0.0
     private var maximumQueuedCommands = 0
     private var notificationCount = 0
+    private var receivedEnvelopes = Set<UInt8>()
     private var maximumFrameSamples = 0
     private var transportReady = false
     private var progress = AdapterProgress()
@@ -239,6 +240,7 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
             latest = [:]; readings = [:]; lastTicks = [:]; pendingACK = 0; pendingPackets = 0
             rateCount = 0; rateStart = ProcessInfo.processInfo.systemUptime; rateFirst = nil; rateLast = nil
             notificationCount = 0; maximumFrameSamples = 0; maximumCommandMs = 0; maximumSaveMs = 0; maximumQueuedCommands = 0
+            receivedEnvelopes = []
             lastReceipt = nil; measuredMaxGap = 0; maxReceiptGap = 0; adapterClockTick = 0; adapterClockReceived = Date(); buffered = 0; readErrors = 0; saveLatencyMs = 0
             send(stressRate == nil ? 1 : 6, stream: stream, sequence: stressRate ?? 0)
             message = stressRate == nil ? "Checking ECU software and supported measurements…" : "Starting SIMULATED throughput test. No phone-initiated vehicle reads."
@@ -265,6 +267,7 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
             try flushACK()
             _ = try journal.finish(interrupted: interrupted, transport: [
                 "notification_count": notificationCount, "maximum_samples_per_notification": maximumFrameSamples,
+                "notification_versions": receivedEnvelopes.sorted(),
                 "maximum_command_response_ms": maximumCommandMs, "maximum_save_ms": maximumSaveMs,
                 "maximum_pending_commands": maximumQueuedCommands
             ])
@@ -374,7 +377,8 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
         lastProbe = ProcessInfo.processInfo.systemUptime
         connectionStatus = "Bluetooth connected · waiting for adapter"
         message = "Connected. Waiting for adapter status…"
-        send(7, stream: 0, sequence: 1) // Opt into lossless compact envelopes; old firmware ignores this.
+        send(7, stream: 0, sequence: 1) // Fallback for app 0.3.2 firmware.
+        send(7, stream: 0, sequence: 2) // Prefer ordered bit-packed envelopes on newer firmware.
         if journal == nil,
            let savedStream = UserDefaults.standard.object(forKey: "Wattune.finishedStream") as? NSNumber,
            let savedSequence = UserDefaults.standard.object(forKey: "Wattune.finishedSequence") as? NSNumber {
@@ -405,6 +409,7 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
         guard characteristic.uuid == CBUUID(string: BLEPacket.data), let bytes = characteristic.value else { return }
         do {
             let packets = try BLEPacket.notification(bytes) // Validate the whole frame before saving any part.
+            if let format = bytes.dropFirst().first { receivedEnvelopes.insert(format) }
             notificationCount += 1
             maximumFrameSamples = max(maximumFrameSamples, packets.filter { $0.kind == 1 }.count)
             for packet in packets { try acceptPacket(packet) }

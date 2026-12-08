@@ -84,6 +84,74 @@ enum WireError: LocalizedError {
     var errorDescription: String? { if case let .invalid(message) = self { return message }; return nil }
 }
 struct BLEPacket {
+    private struct BitReader {
+        let bytes: [UInt8]
+        var at: Int
+        mutating func get(_ width: Int) throws -> UInt32 {
+            guard width >= 0, width <= 32, at + width <= bytes.count * 8 else { throw WireError.invalid("Truncated ordered readings.") }
+            var value: UInt32 = 0
+            for _ in 0..<width { value = value << 1 | UInt32((bytes[at / 8] >> (7 - at % 8)) & 1); at += 1 }
+            return value
+        }
+        mutating func finish() throws {
+            guard (at + 7) / 8 == bytes.count else { throw WireError.invalid("Trailing ordered data.") }
+            while at < bytes.count * 8 { guard try get(1) == 0 else { throw WireError.invalid("Nonzero ordered padding.") } }
+        }
+    }
+    private static func orderedNotification(_ data: Data) throws -> [BLEPacket] {
+        let b = Array(data)
+        guard b.count >= 20, b.count <= 182, b[0] == 0x57, b[1] == 4, b[2] & ~UInt8(1) == 0,
+              b[3] > 0, b[3] <= 16 else { throw WireError.invalid("Invalid ordered header.") }
+        func u32(_ at: Int) -> UInt32 { (0..<4).reduce(UInt32(0)) { $0 | UInt32(b[at + $1]) << ($1 * 8) } }
+        let stream = u32(4), sequence = u32(8), tick = u32(12), count = Int(b[3])
+        let mode = Int((b[16] >> 5) & 3), timeBits = Int(b[16] & 31), permuted = b[16] & 128 != 0
+        guard stream != 0, sequence != 0, UInt64(sequence) + UInt64(count) - 1 <= UInt64(UInt32.max),
+              tick <= 86_400_000, mode != 3, timeBits <= 16 else { throw WireError.invalid("Invalid ordered stream or coding mode.") }
+        // 128 stable slots in eight banks of sixteen; no identifier per reading.
+        var at = 18, channels = [UInt8]()
+        for bank in 0..<8 where b[17] & (UInt8(1) << bank) != 0 {
+            guard at + 2 <= b.count else { throw WireError.invalid("Truncated presence bitmap.") }
+            let mask = UInt16(b[at]) | UInt16(b[at + 1]) << 8; at += 2
+            guard mask != 0 else { throw WireError.invalid("Empty channel bank.") }
+            for slot in 0..<16 where mask & (UInt16(1) << slot) != 0 { channels.append(UInt8(bank * 16 + slot + 1)) }
+        }
+        guard channels.count == count else { throw WireError.invalid("Channel count does not match presence bitmap.") }
+        var nativeWidths = Set<Int>()
+        for channel in channels {
+            guard let definition = MeasurementDefinition.byID[channel], (1...4).contains(definition.width) else { throw WireError.invalid("Unknown ordered channel layout. Update Wattune.") }
+            nativeWidths.insert(definition.width)
+        }
+        var reader = BitReader(bytes: b, at: at * 8)
+        var widths = [Int](repeating: 0, count: 5), bases = [UInt32](repeating: 0, count: 5)
+        for native in nativeWidths.sorted() {
+            widths[native] = mode == 0 ? native * 8 : Int(try reader.get(6))
+            guard widths[native] <= native * 8 else { throw WireError.invalid("Invalid ordered value width.") }
+            if mode == 2 { bases[native] = try reader.get(native * 8) }
+        }
+        let positionBits = 32 - UInt32(count - 1).leadingZeroBitCount
+        var result = [BLEPacket?](repeating: nil, count: count)
+        for (slot, channel) in channels.enumerated() {
+            let position = permuted ? Int(try reader.get(positionBits)) : slot
+            guard position < count, result[position] == nil else { throw WireError.invalid("Invalid acquisition order.") }
+            let delta: UInt32
+            if position == 0 { delta = 0 } else { delta = try reader.get(timeBits) }
+            let native = MeasurementDefinition.byID[channel]!.width
+            let value = UInt64(bases[native]) + UInt64(try reader.get(widths[native]))
+            guard value < (UInt64(1) << (native * 8)), UInt64(tick) + UInt64(delta) <= 86_400_000 else { throw WireError.invalid("Ordered value or timestamp overflow.") }
+            var raw: [UInt8] = [0x57, 2, channel, b[2]]
+            for number in [stream, sequence + UInt32(position), tick + delta] {
+                raw += (0..<4).map { UInt8(truncatingIfNeeded: number >> ($0 * 8)) }
+            }
+            raw += (0..<native).reversed().map { UInt8(truncatingIfNeeded: value >> ($0 * 8)) }
+            raw += [UInt8](repeating: 0, count: 4 - native)
+            result[position] = try BLEPacket(Data(raw))
+        }
+        try reader.finish()
+        let packets = result.compactMap { $0 }
+        guard packets.count == count else { throw WireError.invalid("Missing ordered reading.") }
+        for index in 1..<count where packets[index].tick < packets[index - 1].tick { throw WireError.invalid("Ordered timestamps moved backwards.") }
+        return packets
+    }
     static let service = "7bc01000-96ce-4cce-a5a0-8d567b11e001"
     static let data = "7bc01001-96ce-4cce-a5a0-8d567b11e001"
     static let control = "7bc01002-96ce-4cce-a5a0-8d567b11e001"
@@ -92,6 +160,7 @@ struct BLEPacket {
     static func notification(_ data: Data) throws -> [BLEPacket] {
         let b = Array(data)
         guard b.count >= 2 else { throw WireError.invalid("Truncated Bluetooth notification.") }
+        if b[1] == 4 { return try orderedNotification(data) }
         if b[1] != 3 { return [try BLEPacket(data)] }
         guard b.count >= 20, b.count <= 128, b[0] == 0x57, b[2] & ~UInt8(1) == 0,
               b[3] > 0, b[3] <= 16 else { throw WireError.invalid("Invalid packed reading header.") }

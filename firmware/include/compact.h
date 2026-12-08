@@ -5,7 +5,7 @@ namespace Wattune {
 // BLE envelope only. Journals retain the original, exact 20-byte v2 packets.
 // Header: magic, envelope version 3, source flags, count, stream, first seq, base tick.
 // Records: channel, uint16 LE milliseconds from base tick, original raw value bytes.
-constexpr size_t compactLimit=16, compactBytes=16+compactLimit*7;
+constexpr size_t compactLimit=16, compactBytes=182; // shared buffer; v3 itself is at most 128 bytes
 struct CompactFrame { uint8_t bytes[compactBytes]{}; size_t size=0,count=0; uint32_t lastSequence=0; };
 template<size_t Capacity>
 CompactFrame compactNotification(const Ring<Capacity>& samples,uint32_t sent,size_t maxBytes) {

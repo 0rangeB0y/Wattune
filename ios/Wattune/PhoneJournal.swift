@@ -48,7 +48,7 @@ final class PhoneJournal {
                     "created_utc": Self.timestamp(), "vehicle_profile": "jetta-gli",
                     "label": String((label.isEmpty ? "Phone drive" : label).prefix(80)), "stream_id": stream,
                     "app_version": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown",
-                    "ble_transport": "compact-v1-bounded-controls"])
+                    "ble_transport": "ordered-v4-bounded-controls"])
     }
     private init(existing: URL) throws {
         url = existing

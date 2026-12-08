@@ -1,3 +1,32 @@
+WATTUNE 0.3.3 - ORDERED LOSSLESS BIT PACKING
+Readings use stable channel-slot order and a hierarchical presence bitmap.
+There are 128 reserved measurement slots. No per-reading channel ID is sent
+in envelope v4. Definitions for new slots must still be added on both ends.
+Acquisition sequence offsets preserve the original order when channel order
+is different; the logger does not sort away timing or conceal missing data.
+
+Timestamp offsets use the number of bits the frame actually needs. Raw value
+bits use the smallest per-frame choice: original widths, leading-zero removal
+by native width, or frame-of-reference bases plus packed differences. Signed
+and floating-point representations retain their exact original bit patterns.
+Frames remain independent, so loss of one frame cannot poison later decoding.
+
+Measured OFFLINE with at most 20 ms grouping and 16 readings per frame:
+- Casual drive: 56,032 eligible readings / 52 channels; payload 1,120,640 ->
+  379,854 bytes (66.10% reduction from original; 16.52% beyond v3 packing).
+- Uploaded simulation: 6,905 retained readings / 62 channels; 138,100 ->
+  42,904 bytes (68.93% reduction from original; 27.13% beyond v3 packing).
+496 drive rows without matching raw-byte payloads were excluded. Missing
+readings in the uploaded simulation cannot be reconstructed by compression.
+These are replay payload sizes, not a live Bluetooth throughput guarantee.
+
+Python reference: ordered_codec.py. Tests: tests/test_ordered_codec.py.
+Shared Python/ESP32/Swift fixtures: generate_ordered_vectors.py.
+Benchmark: benchmark_compression.py; optional libraries lz4, zstandard,
+heatshrink2 are for offline comparison only, not adapter/app dependencies.
+The iPhone still requires a Mac/Xcode build; new Swift tests are unexecuted
+on this Windows host. Pull, build/run, then repeat the USB-only 200/s test.
+
 WATTUNE 0.3.2 - LOSSLESS BLUETOOTH PACKING AND BOUNDED COMMANDS
 The A0 can now group up to 16 readings into one independent compact frame.
 Repeated stream/sequence/time fields are shared; millisecond time deltas and
