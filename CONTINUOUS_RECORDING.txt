@@ -1,4 +1,4 @@
-Wattune 0.4.0 - continuous segments and baseline coverage
+Wattune 0.4.1 - continuous segments and baseline coverage
 
 The phone still requires an explicit Start while parked. Automatic segments are
 enabled by default; Stop or Save as interrupted cancels automatic continuation.
@@ -33,7 +33,13 @@ manually create a replacement report file: the phone needs app-created access.
 The app fetches after connection/refresh, at most once per minute when an upload
 is not active; malformed reports retain the prior on-screen result. Drive and
 iOS scheduling mean this is eventually updated, not real-time server feedback.
-Uploads remain Wi-Fi-only. Collection does not depend on internet or a server.
+The switch below Automatic uploads enables cellular uploads and coverage fetches.
+Cellular is enabled by default for this requested update; its setting persists.
+Turning it off requeues active transfers for Wi-Fi. Turning it on requeues old
+Wi-Fi-only transfers so they can use cellular. Remote IDs, resumable sessions,
+checksums and local copies are preserved. The first launch migrates old background
+tasks to the new per-request network policy. iOS cellular permissions and network
+availability still apply. Collection does not depend on internet or a server.
 
 Coverage policy unitronic-baseline-v1 is a provisional collection plan:
 - 5 minutes fully warm idle
@@ -65,6 +71,9 @@ Validation and rollout:
   At 400 readings/s, wait for the 63 MiB boundary; synthetic speed is nonzero.
 - Confirm a second segment starts, the first uploads, and the returned coverage
   report excludes the simulation. Test manual Stop during rollover and reconnect.
+- Test cellular enabled with Wi-Fi off, then disable it during an upload and
+  confirm it waits for Wi-Fi. Re-enable and confirm checksum-verified completion
+  without duplicate cloud files. Relaunch and confirm the switch is remembered.
 - Test zero-speed rollover parked, and screen-locked operation before a drive.
 - Install firmware only after confirming USB-only, unplugged from the car.
 

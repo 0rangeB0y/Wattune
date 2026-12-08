@@ -28,17 +28,19 @@ struct DriveLedger: Codable {
 @MainActor
 final class DriveSync: NSObject, ObservableObject, URLSessionDataDelegate {
     static let shared = DriveSync()
-    static let sessionID = "com.wattune.drive.uploads.v1"
+    static let sessionID = "com.wattune.drive.uploads.v2"
+    static let legacySessionID = "com.wattune.drive.uploads.v1"
     static let scope = "https://www.googleapis.com/auth/drive.file"
     @Published var status = "Google Drive is not connected."
     @Published var account = ""
     @Published var pending = 0
     @Published var completed = 0
     @Published var automatic = false
+    @Published private(set) var cellular = UserDefaults.standard.object(forKey: "Wattune.cellularUploads") as? Bool ?? true
     @Published var coverage: CoverageReport?
     @Published var coverageStatus = "Waiting for laptop analysis."
     private var lastCoverageFetch = Date.distantPast
-    var backgroundCompletion: (() -> Void)?
+    var backgroundCompletions = [String: () -> Void]()
     private var ledger = DriveLedger()
     private var healthy = true
     private var busy = false
@@ -47,6 +49,8 @@ final class DriveSync: NSObject, ObservableObject, URLSessionDataDelegate {
     private var operationOwner: String?
     private var responses = [Int: Data]()
     private var active = Set<String>()
+    private var policyCancellations = Set<Int>()
+    private var sessionsRestored = 0
     private var timer: Timer?
     private let directory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Wattune Drive", isDirectory: true)
     private var ledgerURL: URL { directory.appendingPathComponent("queue.json") }
@@ -59,8 +63,15 @@ final class DriveSync: NSObject, ObservableObject, URLSessionDataDelegate {
         c.sessionSendsLaunchEvents = true
         c.isDiscretionary = false
         c.waitsForConnectivity = true
-        c.allowsCellularAccess = false
+        // Individual requests enforce the saved switch. A session-wide false
+        // would prevent enabling cellular even on a cellular-enabled request.
+        c.allowsCellularAccess = true
         c.timeoutIntervalForResource = 7 * 24 * 60 * 60
+        return URLSession(configuration: c, delegate: self, delegateQueue: .main)
+    }()
+    private lazy var legacyTransfer: URLSession = {
+        let c = URLSessionConfiguration.background(withIdentifier: Self.legacySessionID)
+        c.allowsCellularAccess = false
         return URLSession(configuration: c, delegate: self, delegateQueue: .main)
     }()
     override private init() {
@@ -70,21 +81,31 @@ final class DriveSync: NSObject, ObservableObject, URLSessionDataDelegate {
             if FileManager.default.fileExists(atPath: ledgerURL.path) { ledger = try JSONDecoder().decode(DriveLedger.self, from: Data(contentsOf: ledgerURL)) }
         } catch { healthy = false; status = "Upload queue needs recovery. Local recordings are unchanged." }
         automatic = ledger.enabled
-        _ = transfer
-        transfer.getAllTasks { tasks in
-            DispatchQueue.main.async {
-                for task in tasks {
-                    guard let id = task.taskDescription, self.ledger.jobs.contains(where: { $0.id == id }), self.ledger.enabled else { task.cancel(); continue }
-                    self.active.insert(id)
-                    if task.state == .suspended { task.resume() }
-                }
-                self.restored = true; self.refresh()
-            }
-        }
+        restoreTasks(legacyTransfer, legacy: true)
+        restoreTasks(transfer, legacy: false)
         timer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in Task { @MainActor in self?.refresh() } }
         if configured {
             GIDSignIn.sharedInstance.restorePreviousSignIn { user, _ in
                 Task { @MainActor in self.use(user); self.refresh() }
+            }
+        }
+    }
+    private func restoreTasks(_ session: URLSession, legacy: Bool) {
+        session.getAllTasks { tasks in
+            DispatchQueue.main.async {
+                for task in tasks {
+                    guard let id = task.taskDescription, self.ledger.jobs.contains(where: { $0.id == id }), self.ledger.enabled else { task.cancel(); continue }
+                    self.active.insert("\(session.configuration.identifier ?? ""):\(task.taskIdentifier)")
+                    if legacy || task.originalRequest?.allowsCellularAccess != self.cellular {
+                        // Old Wi-Fi-only tasks must be recreated; changing a
+                        // URLSession configuration cannot alter an existing task.
+                        if !legacy { self.policyCancellations.insert(task.taskIdentifier) }
+                        task.cancel()
+                    } else if task.state == .suspended { task.resume() }
+                }
+                self.sessionsRestored += 1
+                self.restored = self.sessionsRestored == 2
+                self.refresh()
             }
         }
     }
@@ -93,7 +114,7 @@ final class DriveSync: NSObject, ObservableObject, URLSessionDataDelegate {
         owner = user?.userID; account = user?.profile?.email ?? ""
         pending = ledger.jobs.filter { $0.owner == owner && !$0.uploaded }.count
         completed = ledger.jobs.filter { $0.owner == owner && $0.uploaded }.count
-        if user != nil { status = "Connected to Google Drive. Uploads use Wi-Fi." }
+        if user != nil { status = cellular ? "Connected to Google Drive. Uploads use Wi-Fi or cellular." : "Connected to Google Drive. Uploads use Wi-Fi only." }
     }
     private func save() throws {
         guard healthy else { throw WireError.invalid("Upload queue needs recovery.") }
@@ -126,6 +147,23 @@ final class DriveSync: NSObject, ObservableObject, URLSessionDataDelegate {
         setAutomatic(false); GIDSignIn.sharedInstance.signOut(); use(nil)
         status = "Signed out. Existing Drive files and local recordings are retained."
     }
+    func setCellular(_ value: Bool) {
+        guard cellular != value else { return }
+        cellular = value
+        UserDefaults.standard.set(value, forKey: "Wattune.cellularUploads")
+        lastCoverageFetch = .distantPast
+        // Keep remote IDs/resumable sessions. Requeue existing transfers with
+        // the new request policy rather than restarting uploads from scratch.
+        transfer.getAllTasks { tasks in
+            DispatchQueue.main.async {
+                for task in tasks where task.originalRequest?.allowsCellularAccess != self.cellular {
+                    self.policyCancellations.insert(task.taskIdentifier); task.cancel()
+                }
+                self.retry()
+            }
+        }
+        status = value ? "Cellular uploads enabled." : "Uploads will use Wi-Fi only."
+    }
     func retry() {
         for i in ledger.jobs.indices where ledger.jobs[i].owner == owner && !ledger.jobs[i].uploaded { ledger.jobs[i].nextAttempt = .distantPast }
         do { try save(); refresh() } catch { status = error.localizedDescription }
@@ -153,6 +191,7 @@ final class DriveSync: NSObject, ObservableObject, URLSessionDataDelegate {
         guard ledger.enabled, owner == operationOwner else { throw WireError.invalid("Uploads paused or account changed.") }
         guard url.scheme == "https", url.host == "www.googleapis.com" else { throw WireError.invalid("Unexpected upload server.") }
         var r = URLRequest(url: url); r.httpMethod = method; r.httpBody = body
+        r.allowsCellularAccess = cellular
         r.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
         if body != nil { r.setValue("application/json", forHTTPHeaderField: "Content-Type") }
         for (key,value) in headers { r.setValue(value, forHTTPHeaderField: key) }
@@ -245,11 +284,12 @@ final class DriveSync: NSObject, ObservableObject, URLSessionDataDelegate {
             guard ledger.enabled, owner == accountID else { return }
             ledger.jobs[index] = job; try save()
             var upload = URLRequest(url:URL(string:job.sessionURL!)!); upload.httpMethod = "PUT"
+            upload.allowsCellularAccess = cellular
             upload.setValue("Bearer " + access,forHTTPHeaderField:"Authorization")
             upload.setValue("application/octet-stream",forHTTPHeaderField:"Content-Type")
             upload.setValue("bytes \(offset)-\(job.size-1)/\(job.size)",forHTTPHeaderField:"Content-Range")
             let task = transfer.uploadTask(with:upload,fromFile:bodyFile); task.taskDescription = jobID
-            active.insert(jobID); status = "Uploading \(job.filename)Ã¢â‚¬Â¦"; task.resume()
+            active.insert("\(Self.sessionID):\(task.taskIdentifier)"); status = "Uploading \(job.filename)…"; task.resume()
         } catch {
             fail(jobID,error.localizedDescription); throw error
         }
@@ -282,16 +322,25 @@ final class DriveSync: NSObject, ObservableObject, URLSessionDataDelegate {
     }
     nonisolated func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
         DispatchQueue.main.async {
+            guard session.configuration.identifier == Self.sessionID else { return }
             if (self.responses[dataTask.taskIdentifier]?.count ?? 0) + data.count <= 65536 { self.responses[dataTask.taskIdentifier,default:Data()].append(data) }
         }
     }
     nonisolated func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         DispatchQueue.main.async {
             guard let id = task.taskDescription else { return }
-            self.active.remove(id)
-            let data = self.responses.removeValue(forKey:task.taskIdentifier) ?? Data()
+            self.active.remove("\(session.configuration.identifier ?? ""):\(task.taskIdentifier)")
+            let legacy = session.configuration.identifier == Self.legacySessionID
+            let policyChanged = legacy || self.policyCancellations.remove(task.taskIdentifier) != nil
+            let data = legacy ? Data() : (self.responses.removeValue(forKey:task.taskIdentifier) ?? Data())
             defer { try? FileManager.default.removeItem(at:self.directory.appendingPathComponent(id + ".upload")); self.refresh() }
             guard let i = self.ledger.jobs.firstIndex(where: { $0.id == id }) else { return }
+            if policyChanged {
+                self.ledger.jobs[i].nextAttempt = .distantPast
+                self.ledger.jobs[i].error = nil
+                try? self.save()
+                return // Next attempt verifies remote completion before resuming.
+            }
             do {
                 if let error = error { throw error }
                 guard let response = task.response as? HTTPURLResponse else { throw WireError.invalid("No Drive response.") }
@@ -302,7 +351,8 @@ final class DriveSync: NSObject, ObservableObject, URLSessionDataDelegate {
         }
     }
     nonisolated func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
-        DispatchQueue.main.async { let done = self.backgroundCompletion; self.backgroundCompletion = nil; done?() }
+        guard let identifier = session.configuration.identifier else { return }
+        DispatchQueue.main.async { let done = self.backgroundCompletions.removeValue(forKey: identifier); done?() }
     }
 }
 
@@ -341,7 +391,7 @@ struct CoveragePanel: View {
                 }
                 ForEach(Array(report.review_notes.prefix(12).enumerated()), id: \.offset) { _, note in Text(note).font(.caption) }
             }
-            Text("Coverage is a collection plan, not tune approval. Reports update after uploads reach the awake laptop. Wi-Fi and iOS scheduling can delay updates. Never perform a maneuver just to fill a checklist while driving.").font(.caption).foregroundStyle(.secondary)
+            Text("Coverage is a collection plan, not tune approval. Reports update after uploads reach the awake laptop. Network availability and iOS scheduling can delay updates. Never perform a maneuver just to fill a checklist while driving.").font(.caption).foregroundStyle(.secondary)
         }
     }
 }
@@ -349,8 +399,8 @@ struct CoveragePanel: View {
 @MainActor
 final class WattuneAppDelegate: NSObject, UIApplicationDelegate {
     func application(_ application: UIApplication, handleEventsForBackgroundURLSession identifier: String, completionHandler: @escaping () -> Void) {
-        guard identifier == DriveSync.sessionID else { completionHandler(); return }
-        DriveSync.shared.backgroundCompletion = completionHandler
+        guard [DriveSync.sessionID, DriveSync.legacySessionID].contains(identifier) else { completionHandler(); return }
+        DriveSync.shared.backgroundCompletions[identifier] = completionHandler
     }
 }
 
@@ -367,7 +417,8 @@ struct DriveSyncPanel: View {
                 Button("Connect Google Drive & upload saved logs") { drive.connect() }
             } else {
                 Text(drive.account).font(.caption)
-                Toggle("Automatic uploads over Wi-Fi", isOn: Binding(get: { drive.automatic }, set: { drive.setAutomatic($0) }))
+                Toggle("Automatic uploads", isOn: Binding(get: { drive.automatic }, set: { drive.setAutomatic($0) }))
+                Toggle("Automatic uploads on cellular data", isOn: Binding(get: { drive.cellular }, set: { drive.setCellular($0) })).disabled(!drive.automatic)
                 LabeledContent("Waiting to upload", value: String(drive.pending))
                 LabeledContent("Verified uploads", value: String(drive.completed))
                 Button("Retry uploads now") { drive.retry() }
