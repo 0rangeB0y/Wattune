@@ -1,3 +1,4 @@
-WATTUNE_GOOGLE_CLIENT_ID =
-WATTUNE_GOOGLE_REVERSED_CLIENT_ID = com.wattune.unconfigured
+// Public iOS app identifier; this is not an account credential or client secret.
+WATTUNE_GOOGLE_CLIENT_ID = 332883104778-7285mm404j8ct9g2hkj1c8r019o73sv7.apps.googleusercontent.com
+WATTUNE_GOOGLE_REVERSED_CLIENT_ID = com.googleusercontent.apps.332883104778-7285mm404j8ct9g2hkj1c8r019o73sv7
 #include? "GoogleDrive.local.xcconfig"
