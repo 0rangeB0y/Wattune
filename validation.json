@@ -133,5 +133,37 @@
     "64 MB per journal; automatic rotation not implemented",
     "No calibration readout or ECU write support added"
   ],
-  "ecu_changed": false
+  "ecu_changed": false,
+  "google_drive": {
+    "date": "2026-12-07",
+    "implemented": [
+      "Google Sign-In 10.1.0; drive.file scope",
+      "Persistent per-account upload queue",
+      "Resumable background file transfers over Wi-Fi",
+      "Fixed remote IDs and remote checksum/size/folder verification",
+      "Local originals retained",
+      "Windows startup watcher with snapshot validation and duplicate-safe imports"
+    ],
+    "python_tests": {
+      "passed": 36,
+      "failed": 0
+    },
+    "packaged_watcher_test": {
+      "passed": true,
+      "source_preserved": true,
+      "simulation_separated": true,
+      "config_stop_passed": true
+    },
+    "watcher_exe_sha256": "27f5b515e2f53dc5a79829e6d3b284ecdf06709f63de577253dc2b742eaccaee",
+    "ios_swift_build": false,
+    "ios_swift_tests_run": false,
+    "google_account_connected": false,
+    "live_cloud_upload_tested": false,
+    "required_setup": [
+      "Create iOS OAuth client with matching bundle ID and enable Drive API",
+      "Run configure_google_drive.py on Mac and build app",
+      "Sign in from iPhone and test simulated upload",
+      "Configure Drive for desktop and choose Wattune Logs in Start Drive Sync.exe"
+    ]
+  }
 }

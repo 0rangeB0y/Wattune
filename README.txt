@@ -1,3 +1,9 @@
+GOOGLE DRIVE FLOW — VERSION 0.3
+Automatic uploads and Windows imports are available after one-time setup.
+See GOOGLE_DRIVE_SETUP.txt. The Google account has not been connected yet.
+This update adds GoogleSignIn-iOS 10.1.0 through Swift Package Manager.
+Build/run in Xcode and validate a simulated upload before using it for car logs.
+
 WATTUNE 0.2 — ALL-CHANNEL PHONE LOGGER
 
 One A0 firmware supports both the existing desktop USB connection and iPhone
@@ -67,7 +73,7 @@ The BLE service and saved pairing code are unchanged.
 WINDOWS
 Use the updated Import Phone Recording.exe in C:\Wattune. It now preserves
 all supported channels, source labels and interpretation warnings in normal
-Wattune CSV/JSONL/metadata files. Sharing remains manual. No cloud is required.
+Wattune CSV/JSONL/metadata files. Google Drive uploads and automatic Windows imports are optional; manual sharing remains available.
 A recording has a 64 MB limit shown in the app: save/start another recording
 before that limit. At the synthetic test's file density this is roughly
 22 minutes at 400 readings/s; actual journal size varies. Automatic recording

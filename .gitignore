@@ -6,3 +6,8 @@ demo-imports/
 *.exe
 wattune-local.json
 Wattune iPhone source.zip
+
+ios/GoogleDrive.local.xcconfig
+drive-sync.json
+drive-sync-state.json
+drive-sync-status.json

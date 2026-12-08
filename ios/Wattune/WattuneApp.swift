@@ -1,11 +1,22 @@
 import SwiftUI
+import GoogleSignIn
 
 @main
+@MainActor
 struct WattuneApp: App {
+    @UIApplicationDelegateAdaptor(WattuneAppDelegate.self) var appDelegate
+    @Environment(\.scenePhase) private var scenePhase
     @StateObject private var logger = PhoneLogger()
-    var body: some Scene { WindowGroup { LoggerView(logger: logger) } }
+    var body: some Scene {
+        WindowGroup {
+            LoggerView(logger: logger)
+                .onOpenURL { url in if DriveSync.shared.configured { _ = GIDSignIn.sharedInstance.handle(url) } }
+                .onChange(of: scenePhase) { phase in if phase == .active { DriveSync.shared.refresh() } }
+        }
+    }
 }
 
+@MainActor
 struct LoggerView: View {
     @ObservedObject var logger: PhoneLogger
     @State private var label = "Phone drive"
@@ -90,12 +101,13 @@ struct LoggerView: View {
                         }
                     }
                 }
+                DriveSyncPanel()
                 Section("Saved on this iPhone") {
                     if logger.files.isEmpty { Text("Saved recordings will appear here.") }
                     ForEach(logger.files, id: \.self) { file in
                         ShareLink(item: file) { Label(file.lastPathComponent, systemImage: "square.and.arrow.up") }
                     }
-                    Text("Share a file to your Windows laptop, then open Import Phone Recording. No cloud account is required.")
+                    Text("Connected Google Drive uploads saved files automatically. Share remains available for manual export.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }

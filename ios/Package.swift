@@ -7,7 +7,7 @@ let package = Package(
     products: [.library(name: "WattuneWire", targets: ["WattuneWire"])],
     targets: [
         .target(name: "WattuneWire", path: "Wattune",
-                exclude: ["PhoneJournal.swift", "PhoneLogger.swift", "WattuneApp.swift", "Info.plist"], sources: ["BLEPacket.swift"]),
+                exclude: ["PhoneJournal.swift", "PhoneLogger.swift", "WattuneApp.swift", "Info.plist", "DriveSync.swift"], sources: ["BLEPacket.swift", "DriveUploadRules.swift"]),
         .testTarget(name: "WattuneWireTests", dependencies: ["WattuneWire"], path: "WireTests")
     ]
 )

@@ -1,0 +1,310 @@
+import Foundation
+import UIKit
+import Combine
+import CryptoKit
+import GoogleSignIn
+import SwiftUI
+
+struct DriveUpload: Codable, Identifiable {
+    var id = UUID().uuidString
+    var filename: String
+    var owner: String
+    var sha256: String
+    var md5: String
+    var size: Int64
+    var remoteID: String?
+    var folderID: String?
+    var sessionURL: String?
+    var attempts = 0
+    var nextAttempt = Date.distantPast
+    var uploaded = false
+    var error: String?
+}
+struct DriveLedger: Codable {
+    var enabled = false
+    var jobs = [DriveUpload]()
+}
+
+@MainActor
+final class DriveSync: NSObject, ObservableObject, URLSessionDataDelegate {
+    static let shared = DriveSync()
+    static let sessionID = "com.wattune.drive.uploads.v1"
+    static let scope = "https://www.googleapis.com/auth/drive.file"
+    @Published var status = "Google Drive is not connected."
+    @Published var account = ""
+    @Published var pending = 0
+    @Published var completed = 0
+    @Published var automatic = false
+    var backgroundCompletion: (() -> Void)?
+    private var ledger = DriveLedger()
+    private var healthy = true
+    private var busy = false
+    private var restored = false
+    private var owner: String?
+    private var operationOwner: String?
+    private var responses = [Int: Data]()
+    private var active = Set<String>()
+    private var timer: Timer?
+    private let directory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Wattune Drive", isDirectory: true)
+    private var ledgerURL: URL { directory.appendingPathComponent("queue.json") }
+    var configured: Bool {
+        let id = Bundle.main.object(forInfoDictionaryKey: "GIDClientID") as? String ?? ""
+        return id.hasSuffix(".apps.googleusercontent.com") && !id.contains("$(")
+    }
+    private lazy var transfer: URLSession = {
+        let c = URLSessionConfiguration.background(withIdentifier: Self.sessionID)
+        c.sessionSendsLaunchEvents = true
+        c.isDiscretionary = false
+        c.waitsForConnectivity = true
+        c.allowsCellularAccess = false
+        c.timeoutIntervalForResource = 7 * 24 * 60 * 60
+        return URLSession(configuration: c, delegate: self, delegateQueue: .main)
+    }()
+    override private init() {
+        super.init()
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
+            if FileManager.default.fileExists(atPath: ledgerURL.path) { ledger = try JSONDecoder().decode(DriveLedger.self, from: Data(contentsOf: ledgerURL)) }
+        } catch { healthy = false; status = "Upload queue needs recovery. Local recordings are unchanged." }
+        automatic = ledger.enabled
+        _ = transfer
+        transfer.getAllTasks { tasks in
+            DispatchQueue.main.async {
+                for task in tasks {
+                    guard let id = task.taskDescription, self.ledger.jobs.contains(where: { $0.id == id }), self.ledger.enabled else { task.cancel(); continue }
+                    self.active.insert(id)
+                    if task.state == .suspended { task.resume() }
+                }
+                self.restored = true; self.refresh()
+            }
+        }
+        timer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in Task { @MainActor in self?.refresh() } }
+        if configured {
+            GIDSignIn.sharedInstance.restorePreviousSignIn { user, _ in
+                Task { @MainActor in self.use(user); self.refresh() }
+            }
+        }
+    }
+    private func use(_ user: GIDGoogleUser?) {
+        owner = user?.userID; account = user?.profile?.email ?? ""
+        pending = ledger.jobs.filter { $0.owner == owner && !$0.uploaded }.count
+        completed = ledger.jobs.filter { $0.owner == owner && $0.uploaded }.count
+        if user != nil { status = "Connected to Google Drive. Uploads use Wi-Fi." }
+    }
+    private func save() throws {
+        guard healthy else { throw WireError.invalid("Upload queue needs recovery.") }
+        try JSONEncoder().encode(ledger).write(to: ledgerURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        automatic = ledger.enabled
+        pending = ledger.jobs.filter { $0.owner == owner && !$0.uploaded }.count
+        completed = ledger.jobs.filter { $0.owner == owner && $0.uploaded }.count
+    }
+    func connect() {
+        guard configured else { status = "Google app setup is required on the Mac. See GOOGLE_DRIVE_SETUP.txt."; return }
+        guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first(where: { $0.activationState == .foregroundActive }),
+              var presenter = scene.windows.first(where: { $0.isKeyWindow })?.rootViewController else { return }
+        while let child = presenter.presentedViewController { presenter = child }
+        GIDSignIn.sharedInstance.signIn(withPresenting: presenter, hint: nil, additionalScopes: [Self.scope]) { result, error in
+            Task { @MainActor in
+                if let error = error { self.status = error.localizedDescription; return }
+                guard let user = result?.user, user.grantedScopes?.contains(Self.scope) == true else { self.status = "Allow Wattune's file permission to enable uploads."; return }
+                self.use(user); self.setAutomatic(true)
+            }
+        }
+    }
+    func setAutomatic(_ value: Bool) {
+        guard !value || owner != nil else { connect(); return }
+        ledger.enabled = value
+        do { try save() } catch { status = error.localizedDescription; return }
+        if !value { transfer.getAllTasks { $0.forEach { $0.cancel() } }; status = "Automatic uploads paused. Local files are retained." }
+        else { refresh() }
+    }
+    func disconnect() {
+        setAutomatic(false); GIDSignIn.sharedInstance.signOut(); use(nil)
+        status = "Signed out. Existing Drive files and local recordings are retained."
+    }
+    func retry() {
+        for i in ledger.jobs.indices where ledger.jobs[i].owner == owner && !ledger.jobs[i].uploaded { ledger.jobs[i].nextAttempt = .distantPast }
+        do { try save(); refresh() } catch { status = error.localizedDescription }
+    }
+    func refresh() {
+        guard healthy, restored, ledger.enabled, owner != nil, !busy, active.isEmpty else { return }
+        busy = true
+        Task {
+            defer { busy = false }
+            do { try await pump() } catch { status = error.localizedDescription }
+        }
+    }
+    private func token() async throws -> (String, String) {
+        guard let current = GIDSignIn.sharedInstance.currentUser else { throw WireError.invalid("Reconnect Google Drive to resume uploads.") }
+        let user: GIDGoogleUser = try await withCheckedThrowingContinuation { continuation in
+            current.refreshTokensIfNeeded { user, error in
+                if let user = user { continuation.resume(returning: user) }
+                else { continuation.resume(throwing: error ?? WireError.invalid("Google sign-in expired. Reconnect to continue.")) }
+            }
+        }
+        guard let id = user.userID, user.grantedScopes?.contains(Self.scope) == true else { throw WireError.invalid("Reconnect and allow Wattune's Drive file permission.") }
+        return (user.accessToken.tokenString, id)
+    }
+    private func request(_ url: URL, _ method: String, token: String, body: Data? = nil, headers: [String:String] = [:]) async throws -> (Data, HTTPURLResponse) {
+        guard ledger.enabled, owner == operationOwner else { throw WireError.invalid("Uploads paused or account changed.") }
+        guard url.scheme == "https", url.host == "www.googleapis.com" else { throw WireError.invalid("Unexpected upload server.") }
+        var r = URLRequest(url: url); r.httpMethod = method; r.httpBody = body
+        r.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+        if body != nil { r.setValue("application/json", forHTTPHeaderField: "Content-Type") }
+        for (key,value) in headers { r.setValue(value, forHTTPHeaderField: key) }
+        let (data,response) = try await URLSession.shared.data(for: r)
+        guard let http = response as? HTTPURLResponse else { throw WireError.invalid("Missing Drive response.") }
+        return (data,http)
+    }
+    private func json(_ data: Data) throws -> [String:Any] { try JSONSerialization.jsonObject(with: data) as? [String:Any] ?? [:] }
+    private func requireOK(_ response: HTTPURLResponse) throws {
+        guard (200..<300).contains(response.statusCode) else {
+            throw WireError.invalid(response.statusCode == 401 || response.statusCode == 403 ? "Google Drive needs attention. Reconnect or check your storage/permissions." : "Drive returned HTTP \(response.statusCode). Upload remains queued.")
+        }
+    }
+    private func folder(_ token: String) async throws -> String {
+        var url = URLComponents(string: "https://www.googleapis.com/drive/v3/files")!
+        url.queryItems = [URLQueryItem(name:"q",value:"trashed=false and mimeType='application/vnd.google-apps.folder' and appProperties has { key='wattuneFolder' and value='1' }"),URLQueryItem(name:"fields",value:"files(id)"),URLQueryItem(name:"spaces",value:"drive")]
+        let (data,response) = try await request(url.url!, "GET", token: token); try requireOK(response)
+        if let id = (try json(data)["files"] as? [[String:Any]])?.first?["id"] as? String { return id }
+        let body = try JSONSerialization.data(withJSONObject: ["name":"Wattune Logs","mimeType":"application/vnd.google-apps.folder","appProperties":["wattuneFolder":"1"]])
+        let (created,http) = try await request(URL(string:"https://www.googleapis.com/drive/v3/files?fields=id")!, "POST", token: token, body: body); try requireOK(http)
+        guard let id = try json(created)["id"] as? String else { throw WireError.invalid("Missing Drive folder identifier.") }; return id
+    }
+    nonisolated static func fingerprints(_ url: URL) throws -> (String,String,Int64) {
+        let h = try FileHandle(forReadingFrom: url); defer { try? h.close() }
+        var sha = SHA256(); var md5 = Insecure.MD5(); var size: Int64 = 0
+        while let data = try h.read(upToCount: 1048576), !data.isEmpty { sha.update(data:data); md5.update(data:data); size += Int64(data.count) }
+        guard size > 0, size <= 64*1024*1024 else { throw WireError.invalid("Recording size is outside the supported range.") }
+        return (Data(sha.finalize()).hex,Data(md5.finalize()).hex,size)
+    }
+    private func verified(_ data: Data, _ job: DriveUpload) throws -> Bool {
+        let meta = try json(data)
+        return DriveUploadRules.verified(meta,id:job.remoteID,md5:job.md5,size:job.size,folder:job.folderID,sha256:job.sha256)
+    }
+    private func pump() async throws {
+        let (access, accountID) = try await token()
+        operationOwner = accountID
+        guard ledger.enabled, owner == accountID else { return }
+        for file in PhoneJournal.files() where file.lastPathComponent != "Active.wattune" {
+            if ledger.jobs.contains(where: { $0.filename == file.lastPathComponent && $0.owner == accountID }) { continue }
+            let (sha,md5,size) = try await Task.detached { try Self.fingerprints(file) }.value
+            guard ledger.enabled, owner == accountID else { return }
+            ledger.jobs.append(DriveUpload(filename:file.lastPathComponent,owner:accountID,sha256:sha,md5:md5,size:size)); try save()
+        }
+        guard let index = ledger.jobs.firstIndex(where: { $0.owner == accountID && !$0.uploaded && $0.nextAttempt <= Date() }) else { status = pending == 0 ? "All saved recordings uploaded and verified." : "Uploads queued; waiting to retry."; return }
+        let jobID = ledger.jobs[index].id
+        do {
+            var job = ledger.jobs[index]
+            let source = PhoneJournal.directory.appendingPathComponent(job.filename)
+            let (sha,_,_) = try await Task.detached { try Self.fingerprints(source) }.value
+            guard sha == job.sha256 else { throw WireError.invalid("Local recording changed after it was queued. Upload paused for this file.") }
+            if job.folderID == nil { job.folderID = try await folder(access) }
+            if job.remoteID == nil {
+                let (data,http) = try await request(URL(string:"https://www.googleapis.com/drive/v3/files/generateIds?count=1&space=drive&type=files")!,"GET",token:access); try requireOK(http)
+                guard let id = (try json(data)["ids"] as? [String])?.first else { throw WireError.invalid("Missing Drive file identifier.") }; job.remoteID = id
+            }
+            ledger.jobs[index] = job; try save() // fixed ID survives an ambiguous network result
+            let metadataURL = URL(string:"https://www.googleapis.com/drive/v3/files/\(job.remoteID!)?fields=id,size,md5Checksum,parents,appProperties,trashed")!
+            let (existing,check) = try await request(metadataURL,"GET",token:access)
+            if check.statusCode == 200 {
+                guard try verified(existing,job) else { throw WireError.invalid("Remote checksum or folder mismatch. Local file retained.") }
+                ledger.jobs[index].uploaded = true; ledger.jobs[index].error = nil; try save(); status = "Upload verified: \(job.filename)"; return
+            }
+            guard check.statusCode == 404 else { try requireOK(check); return }
+            var offset: Int64 = 0
+            if let session = job.sessionURL, let url = URL(string:session) {
+                let (data,http) = try await request(url,"PUT",token:access,body:Data(),headers:["Content-Range":"bytes */\(job.size)","Content-Type":"application/octet-stream"])
+                if http.statusCode == 200 || http.statusCode == 201 {
+                    if try verified(data,job) { ledger.jobs[index].uploaded = true; ledger.jobs[index].error = nil; try save(); return }
+                    throw WireError.invalid("Upload needs metadata verification; it remains queued.")
+                } else if http.statusCode == 308 { offset = try DriveUploadRules.resumeOffset(http.value(forHTTPHeaderField:"Range"),size:job.size) }
+                else if http.statusCode == 404 || http.statusCode == 410 { job.sessionURL = nil }
+                else { try requireOK(http) }
+            }
+            if job.sessionURL == nil {
+                let body = try JSONSerialization.data(withJSONObject:["id":job.remoteID!,"name":job.filename,"parents":[job.folderID!],"appProperties":["wattuneSHA256":job.sha256]])
+                let (unused,http) = try await request(URL(string:"https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id,size,md5Checksum,parents,appProperties,trashed")!,"POST",token:access,body:body,headers:["X-Upload-Content-Type":"application/octet-stream","X-Upload-Content-Length":String(job.size)])
+                _ = unused; try requireOK(http)
+                guard let location = http.value(forHTTPHeaderField:"Location"), let url = URL(string:location), url.scheme == "https", url.host == "www.googleapis.com" else { throw WireError.invalid("Invalid Drive upload session.") }
+                job.sessionURL = location
+            }
+            guard offset < job.size, ledger.enabled, owner == accountID else { return }
+            let bodyFile = directory.appendingPathComponent(job.id + ".upload")
+            let startOffset = offset
+            try await Task.detached { try DriveUploadRules.copySuffix(source, to:bodyFile, offset:startOffset) }.value
+            guard ledger.enabled, owner == accountID else { return }
+            ledger.jobs[index] = job; try save()
+            var upload = URLRequest(url:URL(string:job.sessionURL!)!); upload.httpMethod = "PUT"
+            upload.setValue("Bearer " + access,forHTTPHeaderField:"Authorization")
+            upload.setValue("application/octet-stream",forHTTPHeaderField:"Content-Type")
+            upload.setValue("bytes \(offset)-\(job.size-1)/\(job.size)",forHTTPHeaderField:"Content-Range")
+            let task = transfer.uploadTask(with:upload,fromFile:bodyFile); task.taskDescription = jobID
+            active.insert(jobID); status = "Uploading \(job.filename)Ã¢â‚¬Â¦"; task.resume()
+        } catch {
+            fail(jobID,error.localizedDescription); throw error
+        }
+    }
+    private func fail(_ id: String,_ message: String) {
+        guard let i = ledger.jobs.firstIndex(where: { $0.id == id }) else { return }
+        ledger.jobs[i].attempts += 1; ledger.jobs[i].error = message
+        ledger.jobs[i].nextAttempt = Date().addingTimeInterval(DriveUploadRules.delay(ledger.jobs[i].attempts))
+        do { try save() } catch { status = "Could not save upload queue. Local recordings retained." }
+    }
+    nonisolated func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        DispatchQueue.main.async {
+            if (self.responses[dataTask.taskIdentifier]?.count ?? 0) + data.count <= 65536 { self.responses[dataTask.taskIdentifier,default:Data()].append(data) }
+        }
+    }
+    nonisolated func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        DispatchQueue.main.async {
+            guard let id = task.taskDescription else { return }
+            self.active.remove(id)
+            let data = self.responses.removeValue(forKey:task.taskIdentifier) ?? Data()
+            defer { try? FileManager.default.removeItem(at:self.directory.appendingPathComponent(id + ".upload")); self.refresh() }
+            guard let i = self.ledger.jobs.firstIndex(where: { $0.id == id }) else { return }
+            do {
+                if let error = error { throw error }
+                guard let response = task.response as? HTTPURLResponse else { throw WireError.invalid("No Drive response.") }
+                if (200..<300).contains(response.statusCode), try self.verified(data,self.ledger.jobs[i]) {
+                    self.ledger.jobs[i].uploaded = true; self.ledger.jobs[i].error = nil; try self.save(); self.status = "Upload complete and checksum verified."
+                } else { self.fail(id,"Drive HTTP \(response.statusCode); verification or retry pending."); self.status = "Upload queued for verification or retry." }
+            } catch { self.fail(id,error.localizedDescription); self.status = "Upload interrupted. Retrying automatically when possible." }
+        }
+    }
+    nonisolated func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
+        DispatchQueue.main.async { let done = self.backgroundCompletion; self.backgroundCompletion = nil; done?() }
+    }
+}
+
+@MainActor
+final class WattuneAppDelegate: NSObject, UIApplicationDelegate {
+    func application(_ application: UIApplication, handleEventsForBackgroundURLSession identifier: String, completionHandler: @escaping () -> Void) {
+        guard identifier == DriveSync.sessionID else { completionHandler(); return }
+        DriveSync.shared.backgroundCompletion = completionHandler
+    }
+}
+
+
+@MainActor
+struct DriveSyncPanel: View {
+    @ObservedObject var drive = DriveSync.shared
+    var body: some View {
+        Section("Automatic Google Drive uploads") {
+            Text(drive.status).font(.callout)
+            if !drive.configured {
+                Text("One-time setup: follow GOOGLE_DRIVE_SETUP.txt on your Mac, then rebuild the app.").font(.caption)
+            } else if drive.account.isEmpty {
+                Button("Connect Google Drive & upload saved logs") { drive.connect() }
+            } else {
+                Text(drive.account).font(.caption)
+                Toggle("Automatic uploads over Wi-Fi", isOn: Binding(get: { drive.automatic }, set: { drive.setAutomatic($0) }))
+                LabeledContent("Waiting to upload", value: String(drive.pending))
+                LabeledContent("Verified uploads", value: String(drive.completed))
+                Button("Retry uploads now") { drive.retry() }
+                Button("Disconnect Google Drive") { drive.disconnect() }
+            }
+            Text("Uploads finished real and simulation recordings to your private Wattune Logs folder. Local copies stay on this iPhone. iOS may delay transfers; reopen Wattune after force-quitting it or if sign-in needs attention.").font(.caption).foregroundStyle(.secondary)
+        }
+    }
+}

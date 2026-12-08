@@ -222,7 +222,8 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
             }
             publishReadings()
             self.journal = nil; recording = false; stopping = false; refreshFiles()
-            message = journal.count == 0 ? "No measurements received. The empty session was saved; check the car connection and ignition before retrying." : (interrupted ? "Saved as interrupted. Missing data has not been filled in." : "Saved on your iPhone. Share the file to your laptop when convenient.")
+            Task { @MainActor in DriveSync.shared.refresh() }
+            message = journal.count == 0 ? "No measurements received. The empty session was saved; check the car connection and ignition before retrying." : (interrupted ? "Saved as interrupted. Missing data has not been filled in." : "Saved on your iPhone. Google Drive will upload it automatically when connected and enabled.")
         } catch { message = "Could not finish saving: \(error.localizedDescription)" }
     }
     private func send(_ op: UInt8, stream: UInt32, sequence: UInt32 = 0) {

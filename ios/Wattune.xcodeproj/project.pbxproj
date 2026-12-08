@@ -76,6 +76,8 @@
 				<string>000000000000000000000003</string>
 				<string>000000000000000000000004</string>
 				<string>000000000000000000000005</string>
+				<string>000000000000000000000019</string>
+				<string>00000000000000000000001B</string>
 			</array>
 			<key>path</key>
 			<string>Wattune</string>
@@ -116,6 +118,7 @@
 			<array>
 				<string>000000000000000000000006</string>
 				<string>000000000000000000000008</string>
+				<string>00000000000000000000001D</string>
 			</array>
 			<key>sourceTree</key>
 			<string>&lt;group&gt;</string>
@@ -160,6 +163,8 @@
 				<string>00000000000000000000000B</string>
 				<string>00000000000000000000000C</string>
 				<string>00000000000000000000000D</string>
+				<string>00000000000000000000001A</string>
+				<string>00000000000000000000001C</string>
 			</array>
 			<key>runOnlyForDeploymentPostprocessing</key>
 			<integer>0</integer>
@@ -171,7 +176,9 @@
 			<key>buildActionMask</key>
 			<integer>2147483647</integer>
 			<key>files</key>
-			<array/>
+			<array>
+				<string>000000000000000000000020</string>
+			</array>
 			<key>runOnlyForDeploymentPostprocessing</key>
 			<integer>0</integer>
 		</dict>
@@ -242,6 +249,8 @@
 					<string>@executable_path/Frameworks</string>
 				</array>
 			</dict>
+			<key>baseConfigurationReference</key>
+			<string>00000000000000000000001D</string>
 		</dict>
 		<key>000000000000000000000013</key>
 		<dict>
@@ -299,6 +308,8 @@
 					<string>@executable_path/Frameworks</string>
 				</array>
 			</dict>
+			<key>baseConfigurationReference</key>
+			<string>00000000000000000000001D</string>
 		</dict>
 		<key>000000000000000000000015</key>
 		<dict>
@@ -352,6 +363,10 @@
 			<string>000000000000000000000007</string>
 			<key>productType</key>
 			<string>com.apple.product-type.application</string>
+			<key>packageProductDependencies</key>
+			<array>
+				<string>00000000000000000000001F</string>
+			</array>
 		</dict>
 		<key>000000000000000000000018</key>
 		<dict>
@@ -395,6 +410,87 @@
 			<array>
 				<string>000000000000000000000017</string>
 			</array>
+			<key>packageReferences</key>
+			<array>
+				<string>00000000000000000000001E</string>
+			</array>
+		</dict>
+		<key>000000000000000000000019</key>
+		<dict>
+			<key>isa</key>
+			<string>PBXFileReference</string>
+			<key>lastKnownFileType</key>
+			<string>sourcecode.swift</string>
+			<key>path</key>
+			<string>DriveSync.swift</string>
+			<key>sourceTree</key>
+			<string>&lt;group&gt;</string>
+		</dict>
+		<key>00000000000000000000001A</key>
+		<dict>
+			<key>isa</key>
+			<string>PBXBuildFile</string>
+			<key>fileRef</key>
+			<string>000000000000000000000019</string>
+		</dict>
+		<key>00000000000000000000001B</key>
+		<dict>
+			<key>isa</key>
+			<string>PBXFileReference</string>
+			<key>lastKnownFileType</key>
+			<string>sourcecode.swift</string>
+			<key>path</key>
+			<string>DriveUploadRules.swift</string>
+			<key>sourceTree</key>
+			<string>&lt;group&gt;</string>
+		</dict>
+		<key>00000000000000000000001C</key>
+		<dict>
+			<key>isa</key>
+			<string>PBXBuildFile</string>
+			<key>fileRef</key>
+			<string>00000000000000000000001B</string>
+		</dict>
+		<key>00000000000000000000001D</key>
+		<dict>
+			<key>isa</key>
+			<string>PBXFileReference</string>
+			<key>lastKnownFileType</key>
+			<string>text.xcconfig</string>
+			<key>path</key>
+			<string>GoogleDrive.xcconfig</string>
+			<key>sourceTree</key>
+			<string>&lt;group&gt;</string>
+		</dict>
+		<key>00000000000000000000001E</key>
+		<dict>
+			<key>isa</key>
+			<string>XCRemoteSwiftPackageReference</string>
+			<key>repositoryURL</key>
+			<string>https://github.com/google/GoogleSignIn-iOS.git</string>
+			<key>requirement</key>
+			<dict>
+				<key>kind</key>
+				<string>exactVersion</string>
+				<key>version</key>
+				<string>10.1.0</string>
+			</dict>
+		</dict>
+		<key>00000000000000000000001F</key>
+		<dict>
+			<key>isa</key>
+			<string>XCSwiftPackageProductDependency</string>
+			<key>package</key>
+			<string>00000000000000000000001E</string>
+			<key>productName</key>
+			<string>GoogleSignIn</string>
+		</dict>
+		<key>000000000000000000000020</key>
+		<dict>
+			<key>isa</key>
+			<string>PBXBuildFile</string>
+			<key>productRef</key>
+			<string>00000000000000000000001F</string>
 		</dict>
 	</dict>
 	<key>rootObject</key>

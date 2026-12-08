@@ -1,0 +1,3 @@
+WATTUNE_GOOGLE_CLIENT_ID =
+WATTUNE_GOOGLE_REVERSED_CLIENT_ID = com.wattune.unconfigured
+#include? "GoogleDrive.local.xcconfig"

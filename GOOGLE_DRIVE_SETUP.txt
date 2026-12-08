@@ -1,0 +1,101 @@
+WATTUNE — GOOGLE DRIVE AUTOMATIC LOG FLOW
+
+Implemented in source; account connection and end-to-end iPhone upload still
+require setup and validation. Windows cannot compile or sign the iPhone app.
+No files have been uploaded to a Google account by this development session.
+
+1. CREATE THE GOOGLE APP (ONE TIME)
+Open https://console.cloud.google.com/ and create/select a project for Wattune.
+Enable Google Drive API in APIs & Services > Library.
+Configure Google Auth Platform (OAuth consent): app name Wattune, your support
+email, and your account as a test user if the audience is External / Testing.
+Add only https://www.googleapis.com/auth/drive.file as the Drive permission.
+Google Sign-In also requests its standard basic identity/profile permissions.
+Wattune does not request full Drive access or a Gmail permission.
+Create an OAuth client with application type iOS. Its Bundle ID must exactly
+match PRODUCT_BUNDLE_IDENTIFIER in your Mac Xcode project (the repository
+currently uses com.wattune.phoneprototype). Do not substitute a web client,
+API key or service account. A client secret is not required in the iPhone app.
+Keep Google's existing account security enabled; sign-in occurs on the phone.
+
+2. CONFIGURE THE MAC CHECKOUT
+Pull the latest repository. In Terminal inside the Wattune repository run:
+python3 configure_google_drive.py --client-id YOUR_IOS_CLIENT_ID
+The ID looks like 1234567890-letters.apps.googleusercontent.com. It is a
+public app identifier, not your Google password. The helper writes the ID
+and its reversed URL scheme into ios/GoogleDrive.local.xcconfig (Git ignored).
+If Python is unavailable, create that file with these two lines:
+WATTUNE_GOOGLE_CLIENT_ID = YOUR_IOS_CLIENT_ID
+WATTUNE_GOOGLE_REVERSED_CLIENT_ID = YOUR_DOT_REVERSED_IOS_CLIENT_ID
+Example reversed scheme: com.googleusercontent.apps.1234567890-letters
+Open ios/Wattune.xcodeproj. Let Xcode resolve GoogleSignIn-iOS 10.1.0 and its
+dependencies. Select your personal team and iPhone, then Run. No extra paid
+software is required by this integration. Existing Apple signing expiry
+still applies to a personal-team installation.
+
+3. CONNECT ON IPHONE
+Open Automatic Google Drive uploads > Connect Google Drive & upload saved logs.
+Complete Google's sign-in and file-permission screen. This enables automatic
+Wi-Fi uploads of all finished .wattune recordings, including previous saved
+files and simulations. Active.wattune is never queued while it is recording.
+Files go into a private Wattune Logs folder created in your Google Drive.
+The app displays pending and checksum-verified uploads. It keeps every local
+original even after verification. Pause uploads or disconnect from the app.
+Disconnecting does not delete files already uploaded to Google Drive.
+
+4. SET UP WINDOWS IMPORTS ONCE
+Install/sign in to Google Drive for desktop using the same Google account:
+https://www.google.com/drive/download/
+After the iPhone creates Wattune Logs, find it in My Drive and make that folder
+available offline. In C:\Wattune run Start Drive Sync.exe and select that folder.
+Select your existing desktop Wattune folder if it is not already configured.
+The helper starts a hidden watcher and adds a Windows sign-in shortcut.
+It validates stable downloaded snapshots before importing. Real logs go into
+the desktop history; simulated logs go into C:\Wattune\demo-imports.
+Duplicates are not imported twice. Source files in Drive are never deleted.
+To disable the watcher and its startup shortcut, run Stop Drive Sync.cmd.
+Failures/status are recorded in drive-sync-status.json beside the helper.
+Drive folder settings and watcher state are excluded from Git.
+
+5. VERIFY BEFORE RELYING ON IT
+Start with a short SIMULATED recording while A0 is USB-only. Stop/save it.
+Check that the phone reports a verified upload and Google Drive shows the file.
+Confirm the Windows watcher imports it into demo-imports, not real drive history.
+Repeat with Wi-Fi disconnected and then restored, with the phone locked,
+and with Wattune relaunched. Confirm retries create one remote file, and that
+the local original remains. Then test a real parked-car recording separately.
+
+BACKGROUND AND RETRY LIMITS
+A resumable Drive session plus a fixed remote file ID prevents retries from
+creating duplicate copies of the same queued file. The app checks remote ID,
+size, MD5, folder and SHA256 metadata before marking completion. Partial bytes
+resume from Google's acknowledged offset. Expired sessions are recreated.
+Local records are not deleted or overwritten. Different Google accounts have
+separate upload jobs; reconnecting does not silently redirect an old job.
+Google's SDK stores sign-in credentials in the iOS keychain. No passwords,
+refresh tokens or access tokens are written to Git or the upload queue.
+The private queue may hold resumable-session URLs; do not share its contents.
+
+Wi-Fi is required for the background file transfer. Google metadata/sign-in
+requests may use the current network. iOS controls background scheduling;
+uploads are not guaranteed immediately. Force-quitting prevents automatic
+background relaunch until you reopen Wattune. Retries needing a fresh token,
+new session or sign-in may wait until the app next runs. The Windows laptop
+can be off during upload, but Drive for desktop and the watcher must run later
+for automatic import. Cloud quota/full storage can block uploads.
+Google OAuth apps left in External / Testing commonly issue refresh tokens
+that expire after seven days when Drive scope is requested. Reconnect when
+needed; review Google's publishing requirements before choosing Production.
+The phone's existing 64 MB per-recording limit still applies.
+
+VALIDATION HERE
+36 Python tests pass, including duplicate imports, changing/partial files,
+real/simulation separation and existing recorder compatibility. Swift tests
+for resume boundaries and checksum verification are included for swift test
+on the Mac. Xcode build, actual Google sign-in, account upload and locked-screen
+cloud transfer have not been run from this Windows environment.
+
+OFFICIAL REFERENCES
+https://developers.google.com/identity/sign-in/ios/start-integrating
+https://developers.google.com/workspace/drive/api/guides/api-specific-auth
+https://developers.google.com/workspace/drive/api/guides/manage-uploads
