@@ -1,25 +1,29 @@
 {
   "date": "2026-12-07",
-  "stage": "combined USB/BLE built; bench verified; first car test pending",
+  "stage": "62-channel read-only phone logging and on-device simulation test",
+  "channels": {
+    "direct": 61,
+    "calculated": 1,
+    "actual_availability": "ECU support and response dependent"
+  },
   "firmware": {
-    "platform": "espressif32@6.10.0",
     "builds": {
       "a0-bench": {
-        "sha256": "80d78b5acbaa50a679daf4ee796511c705613bc06bc20ce1f9db66c6ae4ed922",
-        "bytes": 1145888
+        "sha256": "dcbf6167044a90863e7cba7322892fbf9effa9301298b67d7748dd8429e0d5d6",
+        "bytes": 1152736
       },
       "a0-combined": {
-        "sha256": "b1c0201644b0a578a99fe544a55c3b4d377143f3638e5e7d8931f767628d81ce",
-        "bytes": 1149616
+        "sha256": "dbbeb855213c3fee82bf0ecb9a71b3d37a5900892141badf35452483cce0d4f3",
+        "bytes": 1153968
       }
     },
-    "on_device_assertions_passed": 301,
-    "desktop_transport_bench": {
+    "on_device_assertions_passed": 482,
+    "desktop_usb_bench": {
       "source": "CAN-disabled simulated ECU on actual A0, existing desktop transport unmodified",
       "results": [
         {
           "test": "100 alternating RPM/speed reads",
-          "seconds": 1.312
+          "seconds": 1.39
         },
         {
           "test": "multi-frame VIN response",
@@ -51,60 +55,83 @@
         },
         {
           "test": "gateway status",
-          "value": "WATTUNE mode=bench completed=209 timeouts=0 rejected=0 dropped=0 active=0"
+          "value": "WATTUNE wire=2 mode=bench completed=107 timeouts=0 rejected=0 dropped=0 active=0 identity=0 queued=0"
         }
       ]
     },
     "live_vehicle_validated": false,
-    "restore_backup_write_tested": false,
     "installed": "a0-combined",
     "flash_hashes_verified": true,
-    "boot_verified": true,
-    "idle_and_ble_advertisement_check": {
-      "local_status": "WATTUNE mode=live completed=0 timeouts=0 rejected=0 dropped=0 active=0",
+    "idle_and_ble_check": {
+      "local_status": "WATTUNE wire=2 mode=live completed=0 timeouts=0 rejected=0 dropped=0 active=0 identity=0 queued=0",
       "advertisements": [
         {
           "name": "Wattune A0",
           "service_uuids": [
             "7bc01000-96ce-4cce-a5a0-8d567b11e001"
           ],
-          "rssi": -39
+          "rssi": -41
         }
       ],
-      "vehicle_requests_completed": 0
+      "car_requests_started": false
     },
     "source_sha256": {
-      "include/bench_ecu.h": "bf5120aacf49064977091516646c343eed5df99eeb7a8306bd075a8f3e544de8",
-      "include/gateway.h": "073932a77cd4f23dbb7ad0016eb6591d8569edc4071a3f7276d618eb4bac7604",
+      "src/main.cpp": "ac0699e7721a62f48bfebac02aa429ed5117ecca872a75b54fa86fb280fc1d87",
+      "src/wire_checks.cpp": "87816cf29d8dc1bdeca7874faddc5d7fa1da22b135843edb5924b493877bfe1b",
+      "include/bench_ecu.h": "9a6d023527c0432ac064b6b69841d296dcc80d013b0189ce880bc15041e2bd58",
+      "include/collector.h": "8e2616e9265e6ef1456b5a9edb8d915ea3a912005bce4306a7dc51274d5ef592",
+      "include/collector_tests.h": "0d62d85a8864b41283a99507afbcdb2cbba7c499245a63cbe7fb2744f72614ec",
+      "include/gateway.h": "723b085a10db08be232e58f69b40bdf4459c301cf9ae49bef0306c65361f6348",
       "include/gateway_tests.h": "3ccc22d40dde72b31b517ab4d00b8cecd149b693c90c1212d34b6125048cdfeb",
       "include/isotp.h": "56a6417ec9a032ac9965e5dc168352dd1f5515b932c11d3d138d702faa9cb38a",
+      "include/measurements.h": "cba86688b86964e8385bc77afc06c954838c03adb6516a11b1fa680ec2a77c6e",
       "include/read_allowlist.h": "0b3a7493b9338004f1b862f7b7d863415928d8da161096d9a828e4fcfc50bb0b",
-      "include/wire.h": "0826145921fa033fdd6bedfd6272b21c445ad5b252dada857dabe8cb352f5d2f",
-      "src/main.cpp": "04b18e8c029b52eba1e19ae64f0b96f2bcda6c499ef8c4028867b4c91bbad89a",
-      "src/wire_checks.cpp": "87816cf29d8dc1bdeca7874faddc5d7fa1da22b135843edb5924b493877bfe1b"
+      "include/wire.h": "5b39664b033f28c6574d016b92539ad11b3552a911dba0c227e25d533f655957"
     }
   },
+  "python_tests": {
+    "passed": 30,
+    "failed": 0,
+    "skipped": 0
+  },
+  "offline_stress": {
+    "test": "Offline 120000-reading journal, representing five minutes at 400 readings/s; not a measured Bluetooth or iPhone benchmark",
+    "samples": 120000,
+    "channels": 62,
+    "missing": 0,
+    "duplicates": 0,
+    "bytes": 14760476,
+    "generation_seconds": 1.565,
+    "validation_seconds": 2.654,
+    "file_limit_seconds_at_400": 1364
+  },
+  "windows_importer": {
+    "built": true,
+    "headless_validation": {
+      "demo": true,
+      "complete": true,
+      "missing": 0,
+      "duplicates": 0,
+      "sha256": "013b2efa8dbda1ef46b4cb935a1e9b7a4621dab851041282fd73fe152e39da74",
+      "samples": 120000
+    },
+    "sha256": "fb0ade510f9664706a25ff5d7516b6450a4001623ea51d6a2d06d700907ef7c9"
+  },
   "ios": {
-    "prior_demo_app_tested_on_iphone": true,
-    "short_screen_lock_trials": "3 complete files; no missing or duplicate samples",
-    "updated_source_compiled": false,
-    "requires": "Pull updated source and Run in Xcode on Mac"
+    "version": "0.2.0",
+    "swift_source_utf8_valid": true,
+    "project_plists_valid": true,
+    "compiled": false,
+    "swift_tests_run": false,
+    "needs": "Xcode build and real iPhone 200/400 readings-per-second screen-lock trials"
   },
-  "python_wireless_tests": {
-    "passed": 23,
-    "failed": 0
-  },
-  "ecu_changed": false,
-  "phone_channels": [
-    "rpm",
-    "speed"
+  "limitations": [
+    "No new validated protection/intervention identifiers",
+    "Low-side fuel, wastegate and torque interpretations retain warnings",
+    "62 definitions do not imply 62 supported channels",
+    "Actual live rates and new iPhone throughput not yet measured",
+    "64 MB per journal; automatic rotation not implemented",
+    "No calibration readout or ECU write support added"
   ],
-  "desktop_channels": "Existing OBD/UDS/Mode06 read allowlist",
-  "remaining": [
-    "First parked car test",
-    "Simultaneous live USB/BLE rate validation",
-    "5\u201310 minute screen-lock test",
-    "Other VW channels in BLE schema",
-    "Automatic private sync"
-  ]
+  "ecu_changed": false
 }

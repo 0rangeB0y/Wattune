@@ -2,20 +2,54 @@ import Foundation
 import CoreBluetooth
 import Combine
 
+struct LiveMeasurement {
+    let value: Double
+    let received: Date
+    let tick: UInt32
+    let interval: Double?
+}
+
 final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeripheralDelegate {
-    @Published var message = "Connect the Wattune adapter to record RPM and speed."
+    @Published var message = "Connect the Wattune adapter to record all supported measurements."
     @Published var devices = [CBPeripheral]()
     @Published var connectionStatus = "Bluetooth disconnected"
     @Published var ready = false
     @Published var recording = false
     @Published var stopping = false
     @Published var simulated = true
-    @Published var rpm: Double?
-    @Published var speed: Double?
     @Published var samples = 0
     @Published var missing: UInt32 = 0
     @Published var files = [URL]()
-    @Published var lastReading: Date?
+    @Published var readings = [UInt8: LiveMeasurement]()
+    @Published var receivedRate = 0.0
+    @Published var acquiredRate = 0.0
+    @Published var maxReceiptGap = 0.0
+    @Published var saveLatencyMs = 0.0
+    @Published var storageMB = 0.0
+    @Published var buffered = 0
+    @Published var readErrors = 0
+    @Published var identityStatus = "ECU software not checked"
+    @Published var throttled = false
+    @Published var displayTime = Date()
+    private var adapterVersion: UInt8 = 2
+    private var latest = [UInt8: LiveMeasurement]()
+    private var lastTicks = [UInt8: UInt32]()
+    private var pendingACK: UInt32 = 0
+    private var pendingPackets = 0
+    private var lastFlush = ProcessInfo.processInfo.systemUptime
+    private var uiTimer: Timer?
+    private var rateStart = ProcessInfo.processInfo.systemUptime
+    private var rateCount = 0
+    private var rateFirst: (UInt32, UInt32)?
+    private var rateLast: (UInt32, UInt32)?
+    private var lastReceipt: Double?
+    private var measuredMaxGap = 0.0
+    private var measuredSaveLatency = 0.0
+    private var adapterClockTick: UInt32 = 0
+    private var adapterClockReceived = Date()
+    func age(of reading: LiveMeasurement) -> Double {
+        max(0, Double(adapterClockTick) - Double(reading.tick)) / 1000 + max(0, displayTime.timeIntervalSince(adapterClockReceived))
+    }
     private var central: CBCentralManager!
     private var peripheral: CBPeripheral?
     private var controlCharacteristic: CBCharacteristic?
@@ -66,8 +100,33 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
             if recording { message = "Recovered the local recording. Reconnect to resume." }
         } catch { message = error.localizedDescription }
         refreshFiles()
+        uiTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+            self?.publishReadings()
+            do { try self?.flushACK() } catch { self?.message = "Could not save readings: \(error.localizedDescription)" }
+        }
         central = CBCentralManager(delegate: self, queue: nil,
             options: [CBCentralManagerOptionRestoreIdentifierKey: "Wattune.BLE.central.v1"])
+    }
+    private func flushACK() throws {
+        guard let journal = journal, pendingACK > 0 else { return }
+        let begin = ProcessInfo.processInfo.systemUptime
+        try journal.flush() // ACK only after every preceding journal write is durable.
+        measuredSaveLatency = (ProcessInfo.processInfo.systemUptime - begin) * 1000
+        send(4, stream: journal.stream, sequence: pendingACK)
+        pendingACK = 0; pendingPackets = 0; lastFlush = ProcessInfo.processInfo.systemUptime
+    }
+    private func publishReadings() {
+        displayTime = Date(); readings = latest; maxReceiptGap = measuredMaxGap; saveLatencyMs = measuredSaveLatency
+        if let journal = journal { samples = journal.count; missing = journal.missing; storageMB = journal.storageMB }
+        let now = ProcessInfo.processInfo.systemUptime
+        let elapsed = now - rateStart
+        if elapsed >= 1 {
+            receivedRate = Double(rateCount) / elapsed
+            if let first = rateFirst, let last = rateLast, last.1 > first.1 {
+                acquiredRate = Double(last.0 - first.0) * 1000 / Double(last.1 - first.1)
+            } else { acquiredRate = 0 }
+            rateStart = now; rateCount = 0; rateFirst = nil; rateLast = nil
+        }
     }
     func refreshFiles() { files = PhoneJournal.files().filter { $0.lastPathComponent != "Active.wattune" } }
     func scan() {
@@ -122,13 +181,18 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
             central.connect(device, options: [CBConnectPeripheralOptionNotifyOnDisconnectionKey: true])
         }
     }
-    func start(label: String) {
+    func start(label: String, stressRate: UInt32? = nil) {
+        guard adapterVersion == 2 else { message = "Update the adapter firmware before using the expanded logger."; return }
         guard ready, journal == nil, !adapterActive else { message = "Connect an idle adapter before starting."; return }
         do {
             let stream = UInt32.random(in: 1...UInt32.max)
             journal = try PhoneJournal(label: label, stream: stream)
-            recording = true; stopping = false; samples = 0; missing = 0; rpm = nil; speed = nil; lastReading = nil
-            send(1, stream: stream); message = "Starting the adapter stream…"
+            recording = true; stopping = false; samples = 0; missing = 0
+            latest = [:]; readings = [:]; lastTicks = [:]; pendingACK = 0; pendingPackets = 0
+            rateCount = 0; rateStart = ProcessInfo.processInfo.systemUptime; rateFirst = nil; rateLast = nil
+            lastReceipt = nil; measuredMaxGap = 0; maxReceiptGap = 0; adapterClockTick = 0; adapterClockReceived = Date(); buffered = 0; readErrors = 0; saveLatencyMs = 0
+            send(stressRate == nil ? 1 : 6, stream: stream, sequence: stressRate ?? 0)
+            message = stressRate == nil ? "Checking ECU software and supported measurements…" : "Starting SIMULATED throughput test. No phone-initiated vehicle reads."
         } catch { message = error.localizedDescription }
     }
     func stop() {
@@ -148,6 +212,7 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
     private func finish(interrupted: Bool) {
         guard let journal = journal else { return }
         do {
+            try flushACK()
             _ = try journal.finish(interrupted: interrupted)
             if interrupted {
                 // Persist cleanup so a disconnected adapter can be reused later.
@@ -155,17 +220,18 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
                 UserDefaults.standard.set(NSNumber(value: journal.stream), forKey: "Wattune.abandonedStream")
                 send(5, stream: journal.stream)
             }
+            publishReadings()
             self.journal = nil; recording = false; stopping = false; refreshFiles()
             message = journal.count == 0 ? "No measurements received. The empty session was saved; check the car connection and ignition before retrying." : (interrupted ? "Saved as interrupted. Missing data has not been filled in." : "Saved on your iPhone. Share the file to your laptop when convenient.")
         } catch { message = "Could not finish saving: \(error.localizedDescription)" }
     }
     private func send(_ op: UInt8, stream: UInt32, sequence: UInt32 = 0) {
         guard let peripheral = peripheral, let characteristic = controlCharacteristic, ready else { return }
-        peripheral.writeValue(BLEPacket.command(op, stream: stream, sequence: sequence), for: characteristic, type: .withResponse)
+        peripheral.writeValue(BLEPacket.command(op, stream: stream, sequence: sequence, version: adapterVersion), for: characteristic, type: .withResponse)
     }
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
         guard central.state == .poweredOn else {
-            cancelTimeout(); ready = false; controlCharacteristic = nil; lastReading = nil
+            cancelTimeout(); ready = false; controlCharacteristic = nil
             connectionStatus = "Bluetooth unavailable"
             message = central.state == .unauthorized ? "Allow Bluetooth access in Settings." : "Bluetooth is unavailable. Any saved phone readings remain on disk."
             return
@@ -197,7 +263,7 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
     }
     func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
         guard peripheral.identifier == self.peripheral?.identifier else { return }
-        cancelTimeout(); ready = false; controlCharacteristic = nil; lastReading = nil
+        cancelTimeout(); ready = false; controlCharacteristic = nil
         // Preserve explicit setup errors instead of masking them with scanning.
         if wantConnection && central.state == .poweredOn {
             connect(peripheral)
@@ -249,28 +315,36 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
         guard characteristic.uuid == CBUUID(string: BLEPacket.data), let bytes = characteristic.value else { return }
         do {
             let packet = try BLEPacket(bytes)
-            simulated = packet.demo
-            if packet.kind == 2 { adapterActive = packet.active }
+            adapterVersion = packet.version; simulated = packet.demo
+            if packet.kind == 2 {
+                adapterActive = packet.active; buffered = packet.buffered; readErrors = packet.readErrors; throttled = packet.throttled
+                identityStatus = packet.demo ? "Simulation: no vehicle identity" : ["ECU software not checked", "Checking ECU software…", "ECU software matched · VIN not verified", "ECU software mismatch · VW reads disabled", "ECU software unavailable · VW reads disabled"][Int(packet.identity)]
+            }
             guard let journal = journal else {
-                if packet.kind == 2 { message = packet.active ? "Adapter has an existing stream. Recover its recording before starting another." : (packet.demo ? "Adapter ready. This firmware produces simulated RPM and speed only." : "Adapter ready for car readings. Start recording with the car parked for the first test.") }
+                if packet.kind == 2 { message = packet.active ? "Adapter has an existing stream. Recover its recording before starting another." : (packet.demo ? "Adapter ready. Simulation mode is selected." : "Adapter ready. Record all supported measurements or run a simulated throughput test.") }
                 return
             }
             // Ignore a status already queued before START. The requested stream
             // identifier prevents old data being assigned to a new phone session.
             if journal.lastStatus == nil && packet.stream != journal.stream { return }
             let added = try journal.accept(packet)
+            if packet.tick >= adapterClockTick { adapterClockTick = packet.tick; adapterClockReceived = Date() }
             if packet.kind == 1 {
-                // accept() writes and synchronizes before this ACK; a lost ACK is
-                // safe because the same sequence is deduplicated after reconnect.
-                send(4, stream: packet.stream, sequence: packet.sequence)
-                if added {
-                    if packet.pid == 0x0C { rpm = packet.value } else { speed = packet.value }
-                    samples = journal.count; missing = journal.missing; lastReading = Date()
-                    message = "\(packet.demo ? "SIMULATION — " : "")Recording locally. \(missing) missing samples detected."
+                pendingACK = max(pendingACK, packet.sequence); pendingPackets += 1
+                if added, let definition = packet.definition {
+                    let now = ProcessInfo.processInfo.systemUptime
+                    let interval = lastTicks[definition.id].map { Double(packet.tick - $0) / 1000 }
+                    lastTicks[definition.id] = packet.tick
+                    latest[definition.id] = LiveMeasurement(value: packet.value, received: Date(), tick: packet.tick, interval: interval)
+                    if let previous = lastReceipt { measuredMaxGap = max(measuredMaxGap, now - previous) }
+                    lastReceipt = now; rateCount += 1
+                    if rateFirst == nil { rateFirst = (packet.sequence, packet.tick) }
+                    rateLast = (packet.sequence, packet.tick)
                 }
             }
-            if packet.kind == 2 && packet.active && samples == 0 {
-                message = packet.demo ? "Waiting for simulated readings…" : "Waiting for ECU readings. Check the car connection and ignition."
+            if pendingPackets >= 8 || ProcessInfo.processInfo.systemUptime - lastFlush >= 0.05 { try flushACK() }
+            if packet.kind == 2 {
+                message = journal.count == 0 && packet.active ? "Waiting for supported readings. Check ignition and the adapter connection." : "\(packet.demo ? "SIMULATION — " : "")Recording locally. \(journal.missing) missing samples detected."
             }
             if journal.drained { finish(interrupted: !stopping) }
         } catch {

@@ -4,6 +4,8 @@
 
 namespace Wattune {
 struct Gateway {
+    using Response=void (*)(void*,const uint8_t*,size_t,const uint8_t*,size_t,bool,uint32_t);
+    Response response=nullptr; void* responseContext=nullptr;
     using Sample=void (*)(void*, uint8_t, uint16_t, uint32_t);
     IsoTP host, ecu;
     IsoTP::Send sendHost, sendECU; Sample sample; void* context;
@@ -33,6 +35,7 @@ struct Gateway {
             if(data[1]==0x0c && n==4)g.sample(g.context,0x0c,uint16_t(data[2])<<8|data[3],g.now);
             if(data[1]==0x0d && n==3)g.sample(g.context,0x0d,data[2],g.now);
         }
+        if(g.response)g.response(g.responseContext,g.request,g.requestSize,data,n,who==Phone,g.now);
         if(who==USB)g.host.start(data,n,g.now);
     }
     bool matches(const uint8_t* data,size_t n) const {
@@ -56,6 +59,7 @@ struct Gateway {
         if(!ecu.start(request,n,now))fail();
     }
     void fail() {
+        if(response && owner!=None)response(responseContext,request,requestSize,nullptr,0,owner==Phone,now);
         ecu.reset(); owner=None; ++timeouts;
         cooling=true; cooldownUntil=now+250; lastPoll=now;
     }

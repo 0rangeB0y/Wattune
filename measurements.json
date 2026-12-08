@@ -1,0 +1,1180 @@
+[
+  {
+    "key": "rpm",
+    "label": "Engine speed",
+    "unit": "rpm",
+    "service": 1,
+    "address": 12,
+    "tid": 0,
+    "width": 2,
+    "factor": 0.25,
+    "offset": 0,
+    "format": "uint",
+    "period_ms": 50,
+    "id": 1,
+    "validation": {
+      "status": "standard-defined",
+      "note": "Standard OBD definition; sensor accuracy is not independently verified."
+    },
+    "source": "OBD 01"
+  },
+  {
+    "key": "speed",
+    "label": "Vehicle speed",
+    "unit": "km/h",
+    "service": 1,
+    "address": 13,
+    "tid": 0,
+    "width": 1,
+    "factor": 1,
+    "offset": 0,
+    "format": "uint",
+    "period_ms": 50,
+    "id": 2,
+    "validation": {
+      "status": "standard-defined",
+      "note": "Standard OBD definition; sensor accuracy is not independently verified."
+    },
+    "source": "OBD 01"
+  },
+  {
+    "key": "load",
+    "label": "Engine load",
+    "unit": "%",
+    "service": 1,
+    "address": 4,
+    "tid": 0,
+    "width": 1,
+    "factor": 0.39215686274509803,
+    "offset": 0,
+    "format": "uint",
+    "period_ms": 1000,
+    "id": 3,
+    "validation": {
+      "status": "standard-defined",
+      "note": "Standard OBD definition; sensor accuracy is not independently verified."
+    },
+    "source": "OBD 01"
+  },
+  {
+    "key": "throttle",
+    "label": "Absolute throttle",
+    "unit": "%",
+    "service": 1,
+    "address": 17,
+    "tid": 0,
+    "width": 1,
+    "factor": 0.39215686274509803,
+    "offset": 0,
+    "format": "uint",
+    "period_ms": 1000,
+    "id": 4,
+    "validation": {
+      "status": "standard-defined",
+      "note": "Standard OBD definition; sensor accuracy is not independently verified."
+    },
+    "source": "OBD 01"
+  },
+  {
+    "key": "map",
+    "label": "Manifold absolute pressure",
+    "unit": "kPa",
+    "service": 1,
+    "address": 11,
+    "tid": 0,
+    "width": 1,
+    "factor": 1,
+    "offset": 0,
+    "format": "uint",
+    "period_ms": 1000,
+    "id": 5,
+    "validation": {
+      "status": "standard-defined",
+      "note": "Standard OBD definition; sensor accuracy is not independently verified."
+    },
+    "source": "OBD 01"
+  },
+  {
+    "key": "coolant",
+    "label": "Coolant temperature",
+    "unit": "C",
+    "service": 1,
+    "address": 5,
+    "tid": 0,
+    "width": 1,
+    "factor": 1,
+    "offset": -40,
+    "format": "uint",
+    "period_ms": 2000,
+    "id": 6,
+    "validation": {
+      "status": "standard-defined",
+      "note": "Standard OBD definition; sensor accuracy is not independently verified."
+    },
+    "source": "OBD 01"
+  },
+  {
+    "key": "intake",
+    "label": "Intake air temperature",
+    "unit": "C",
+    "service": 1,
+    "address": 15,
+    "tid": 0,
+    "width": 1,
+    "factor": 1,
+    "offset": -40,
+    "format": "uint",
+    "period_ms": 2000,
+    "id": 7,
+    "validation": {
+      "status": "standard-defined",
+      "note": "Standard OBD definition; sensor accuracy is not independently verified."
+    },
+    "source": "OBD 01"
+  },
+  {
+    "key": "voltage",
+    "label": "ECU supply voltage",
+    "unit": "V",
+    "service": 1,
+    "address": 66,
+    "tid": 0,
+    "width": 2,
+    "factor": 0.001,
+    "offset": 0,
+    "format": "uint",
+    "period_ms": 2000,
+    "id": 8,
+    "validation": {
+      "status": "standard-defined",
+      "note": "Standard OBD definition; sensor accuracy is not independently verified."
+    },
+    "source": "OBD 01"
+  },
+  {
+    "key": "ambient",
+    "label": "Ambient air temperature",
+    "unit": "C",
+    "service": 1,
+    "address": 70,
+    "tid": 0,
+    "width": 1,
+    "factor": 1,
+    "offset": -40,
+    "format": "uint",
+    "period_ms": 5000,
+    "id": 9,
+    "validation": {
+      "status": "standard-defined",
+      "note": "Standard OBD definition; sensor accuracy is not independently verified."
+    },
+    "source": "OBD 01"
+  },
+  {
+    "key": "baro",
+    "label": "Barometric pressure",
+    "unit": "kPa",
+    "service": 1,
+    "address": 51,
+    "tid": 0,
+    "width": 1,
+    "factor": 1,
+    "offset": 0,
+    "format": "uint",
+    "period_ms": 5000,
+    "id": 10,
+    "validation": {
+      "status": "standard-defined",
+      "note": "Standard OBD definition; sensor accuracy is not independently verified."
+    },
+    "source": "OBD 01"
+  },
+  {
+    "key": "fuel",
+    "label": "Fuel level",
+    "unit": "%",
+    "service": 1,
+    "address": 47,
+    "tid": 0,
+    "width": 1,
+    "factor": 0.39215686274509803,
+    "offset": 0,
+    "format": "uint",
+    "period_ms": 5000,
+    "id": 11,
+    "validation": {
+      "status": "standard-defined",
+      "note": "Standard OBD definition; sensor accuracy is not independently verified."
+    },
+    "source": "OBD 01"
+  },
+  {
+    "key": "short_trim",
+    "label": "Short-term fuel trim",
+    "unit": "%",
+    "service": 1,
+    "address": 6,
+    "tid": 0,
+    "width": 1,
+    "factor": 0.78125,
+    "offset": -100,
+    "format": "uint",
+    "period_ms": 2000,
+    "id": 12,
+    "validation": {
+      "status": "standard-defined",
+      "note": "Standard OBD definition; sensor accuracy is not independently verified."
+    },
+    "source": "OBD 01"
+  },
+  {
+    "key": "long_trim",
+    "label": "Long-term fuel trim",
+    "unit": "%",
+    "service": 1,
+    "address": 7,
+    "tid": 0,
+    "width": 1,
+    "factor": 0.78125,
+    "offset": -100,
+    "format": "uint",
+    "period_ms": 5000,
+    "id": 13,
+    "validation": {
+      "status": "standard-defined",
+      "note": "Standard OBD definition; sensor accuracy is not independently verified."
+    },
+    "source": "OBD 01"
+  },
+  {
+    "key": "timing",
+    "label": "Ignition timing advance",
+    "unit": "degrees",
+    "service": 1,
+    "address": 14,
+    "tid": 0,
+    "width": 1,
+    "factor": 0.5,
+    "offset": -64,
+    "format": "uint",
+    "period_ms": 2000,
+    "id": 14,
+    "validation": {
+      "status": "standard-defined",
+      "note": "Standard OBD definition; sensor accuracy is not independently verified."
+    },
+    "source": "OBD 01"
+  },
+  {
+    "key": "oil",
+    "label": "Engine oil temperature",
+    "unit": "C",
+    "service": 1,
+    "address": 92,
+    "tid": 0,
+    "width": 1,
+    "factor": 1,
+    "offset": -40,
+    "format": "uint",
+    "period_ms": 5000,
+    "id": 15,
+    "validation": {
+      "status": "standard-defined",
+      "note": "Standard OBD definition; sensor accuracy is not independently verified."
+    },
+    "source": "OBD 01"
+  },
+  {
+    "key": "faults",
+    "label": "Emissions fault status",
+    "unit": "count",
+    "service": 1,
+    "address": 1,
+    "tid": 0,
+    "width": 4,
+    "factor": 1,
+    "offset": 0,
+    "format": "faults",
+    "period_ms": 10000,
+    "id": 16,
+    "validation": {
+      "status": "standard-defined",
+      "note": "Standard OBD definition; sensor accuracy is not independently verified."
+    },
+    "source": "OBD 01"
+  },
+  {
+    "key": "throttle_command",
+    "label": "Commanded throttle actuator",
+    "unit": "%",
+    "service": 1,
+    "address": 76,
+    "tid": 0,
+    "width": 1,
+    "factor": 0.39215686274509803,
+    "offset": 0,
+    "format": "uint",
+    "period_ms": 1000,
+    "id": 17,
+    "validation": {
+      "status": "command",
+      "note": "Commanded throttle actuator. Normalization may differ from the absolute-throttle sensor PID."
+    },
+    "source": "OBD 01"
+  },
+  {
+    "key": "throttle_relative",
+    "label": "Relative throttle position",
+    "unit": "%",
+    "service": 1,
+    "address": 69,
+    "tid": 0,
+    "width": 1,
+    "factor": 0.39215686274509803,
+    "offset": 0,
+    "format": "uint",
+    "period_ms": 1000,
+    "id": 18,
+    "validation": {
+      "status": "standard-defined",
+      "note": "Standard OBD definition; sensor accuracy is not independently verified."
+    },
+    "source": "OBD 01"
+  },
+  {
+    "key": "absolute_load",
+    "label": "Absolute engine load",
+    "unit": "%",
+    "service": 1,
+    "address": 67,
+    "tid": 0,
+    "width": 2,
+    "factor": 0.39215686274509803,
+    "offset": 0,
+    "format": "uint",
+    "period_ms": 1000,
+    "id": 19,
+    "validation": {
+      "status": "calculated",
+      "note": "Standard absolute engine load, which can exceed 100%; not the ECU's cylinder-filling measurement."
+    },
+    "source": "OBD 01"
+  },
+  {
+    "key": "catalyst_temperature",
+    "label": "Catalyst temperature bank 1 sensor 1",
+    "unit": "C",
+    "service": 1,
+    "address": 60,
+    "tid": 0,
+    "width": 2,
+    "factor": 0.1,
+    "offset": -40,
+    "format": "uint",
+    "period_ms": 3000,
+    "id": 20,
+    "validation": {
+      "status": "sensor-status-unverified",
+      "note": "ECU catalyst temperature; measured versus modelled source unverified. Not a confirmed pre-turbine exhaust temperature."
+    },
+    "source": "OBD 01"
+  },
+  {
+    "key": "torque_percent",
+    "label": "Standard ECU torque percentage",
+    "unit": "%",
+    "service": 1,
+    "address": 98,
+    "tid": 0,
+    "width": 1,
+    "factor": 1,
+    "offset": -125,
+    "format": "uint",
+    "period_ms": 2000,
+    "id": 21,
+    "validation": {
+      "status": "modelled",
+      "note": "Standard ECU torque percentage relative to reference torque; not measured wheel torque."
+    },
+    "source": "OBD 01"
+  },
+  {
+    "key": "torque_reference",
+    "label": "Engine reference torque",
+    "unit": "Nm",
+    "service": 1,
+    "address": 99,
+    "tid": 0,
+    "width": 2,
+    "factor": 1,
+    "offset": 0,
+    "format": "uint",
+    "period_ms": 10000,
+    "id": 22,
+    "validation": {
+      "status": "reference",
+      "note": "Fixed ECU reference for the standard torque percentage, not live output or a verified tuned torque limit."
+    },
+    "source": "OBD 01"
+  },
+  {
+    "key": "vw_engine_speed",
+    "label": "Engine speed (VW)",
+    "unit": "rpm",
+    "service": 34,
+    "address": 62476,
+    "tid": 0,
+    "width": 2,
+    "factor": 0.25,
+    "offset": 0,
+    "format": "uint",
+    "period_ms": 100,
+    "id": 23,
+    "validation": {
+      "status": "community-defined",
+      "note": "ECU response decoded using community definitions; physical accuracy is not independently verified."
+    },
+    "source": "UDS 22"
+  },
+  {
+    "key": "vw_pedal",
+    "label": "Accelerator pedal",
+    "unit": "%",
+    "service": 34,
+    "address": 4208,
+    "tid": 0,
+    "width": 2,
+    "factor": 0.09765625,
+    "offset": 0,
+    "format": "uint",
+    "period_ms": 100,
+    "id": 24,
+    "validation": {
+      "status": "community-defined",
+      "note": "ECU response decoded using community definitions; physical accuracy is not independently verified."
+    },
+    "source": "UDS 22"
+  },
+  {
+    "key": "vw_throttle",
+    "label": "Throttle position (VW)",
+    "unit": "%",
+    "service": 34,
+    "address": 8378,
+    "tid": 0,
+    "width": 2,
+    "factor": 0.1,
+    "offset": 0,
+    "format": "int",
+    "period_ms": 100,
+    "id": 25,
+    "validation": {
+      "status": "community-defined",
+      "note": "VW throttle reference. Its normalization can differ from generic absolute/relative throttle; do not subtract unlike scales."
+    },
+    "source": "UDS 22"
+  },
+  {
+    "key": "vw_injection_time",
+    "label": "Direct injection pulse width",
+    "unit": "ms",
+    "service": 34,
+    "address": 5024,
+    "tid": 0,
+    "width": 2,
+    "factor": 0.004,
+    "offset": 0,
+    "format": "uint",
+    "period_ms": 100,
+    "id": 26,
+    "validation": {
+      "status": "community-defined",
+      "note": "Direct-injection pulse width; not necessarily total duration of all injections in a cycle or injector duty cycle."
+    },
+    "source": "UDS 22"
+  },
+  {
+    "key": "vw_lpfp_duty",
+    "label": "Low-pressure pump duty command",
+    "unit": "%",
+    "service": 34,
+    "address": 8232,
+    "tid": 0,
+    "width": 2,
+    "factor": 0.01,
+    "offset": 0,
+    "format": "uint",
+    "period_ms": 1000,
+    "id": 27,
+    "validation": {
+      "status": "command",
+      "note": "ECU pump duty command; does not prove delivered pressure or flow."
+    },
+    "source": "UDS 22"
+  },
+  {
+    "key": "vw_hpfp_volume",
+    "label": "High-pressure pump effective volume",
+    "unit": "%",
+    "service": 34,
+    "address": 8346,
+    "tid": 0,
+    "width": 2,
+    "factor": 0.01,
+    "offset": 0,
+    "format": "uint",
+    "period_ms": 1000,
+    "id": 28,
+    "validation": {
+      "status": "community-defined",
+      "note": "ECU effective pump volume metric; not a measured fuel flow or simple pump duty cycle."
+    },
+    "source": "UDS 22"
+  },
+  {
+    "key": "vw_ignition_average",
+    "label": "Average ignition timing (VW)",
+    "unit": "degrees",
+    "service": 34,
+    "address": 8196,
+    "tid": 0,
+    "width": 2,
+    "factor": 0.01,
+    "offset": 0,
+    "format": "int",
+    "period_ms": 100,
+    "id": 29,
+    "validation": {
+      "status": "community-defined",
+      "note": "ECU response decoded using community definitions; physical accuracy is not independently verified."
+    },
+    "source": "UDS 22"
+  },
+  {
+    "key": "vw_gear_code",
+    "label": "Gear state (unmapped code)",
+    "unit": "code",
+    "service": 34,
+    "address": 8463,
+    "tid": 0,
+    "width": 2,
+    "factor": 1,
+    "offset": 0,
+    "format": "uint",
+    "period_ms": 1000,
+    "id": 30,
+    "validation": {
+      "status": "unmapped",
+      "note": "Raw gear code only. Sources disagree between raw and raw+1; no gear number is inferred."
+    },
+    "source": "UDS 22"
+  },
+  {
+    "key": "vw_boost_actual",
+    "label": "Charge pressure actual",
+    "unit": "kPa abs",
+    "service": 34,
+    "address": 8234,
+    "tid": 0,
+    "width": 2,
+    "factor": 0.1,
+    "offset": 0,
+    "format": "uint",
+    "period_ms": 100,
+    "id": 31,
+    "validation": {
+      "status": "community-defined",
+      "note": "ECU response decoded using community definitions; physical accuracy is not independently verified."
+    },
+    "source": "UDS 22"
+  },
+  {
+    "key": "vw_boost_target",
+    "label": "Charge pressure target",
+    "unit": "kPa abs",
+    "service": 34,
+    "address": 8233,
+    "tid": 0,
+    "width": 2,
+    "factor": 0.1,
+    "offset": 0,
+    "format": "uint",
+    "period_ms": 100,
+    "id": 32,
+    "validation": {
+      "status": "community-defined",
+      "note": "ECU response decoded using community definitions; physical accuracy is not independently verified."
+    },
+    "source": "UDS 22"
+  },
+  {
+    "key": "vw_manifold_actual",
+    "label": "Manifold pressure actual",
+    "unit": "kPa abs",
+    "service": 34,
+    "address": 14784,
+    "tid": 0,
+    "width": 2,
+    "factor": 0.1,
+    "offset": 0,
+    "format": "uint",
+    "period_ms": 100,
+    "id": 33,
+    "validation": {
+      "status": "community-defined",
+      "note": "ECU response decoded using community definitions; physical accuracy is not independently verified."
+    },
+    "source": "UDS 22"
+  },
+  {
+    "key": "vw_manifold_target",
+    "label": "Manifold pressure target",
+    "unit": "kPa abs",
+    "service": 34,
+    "address": 14785,
+    "tid": 0,
+    "width": 2,
+    "factor": 0.1,
+    "offset": 0,
+    "format": "uint",
+    "period_ms": 1000,
+    "id": 34,
+    "validation": {
+      "status": "community-defined",
+      "note": "ECU response decoded using community definitions; physical accuracy is not independently verified."
+    },
+    "source": "UDS 22"
+  },
+  {
+    "key": "vw_knock_1",
+    "label": "Knock correction · cylinder 1",
+    "unit": "degrees",
+    "service": 34,
+    "address": 8202,
+    "tid": 0,
+    "width": 2,
+    "factor": 0.01,
+    "offset": 0,
+    "format": "int",
+    "period_ms": 100,
+    "id": 35,
+    "validation": {
+      "status": "community-defined",
+      "note": "ECU response decoded using community definitions; physical accuracy is not independently verified."
+    },
+    "source": "UDS 22"
+  },
+  {
+    "key": "vw_knock_2",
+    "label": "Knock correction · cylinder 2",
+    "unit": "degrees",
+    "service": 34,
+    "address": 8203,
+    "tid": 0,
+    "width": 2,
+    "factor": 0.01,
+    "offset": 0,
+    "format": "int",
+    "period_ms": 100,
+    "id": 36,
+    "validation": {
+      "status": "community-defined",
+      "note": "ECU response decoded using community definitions; physical accuracy is not independently verified."
+    },
+    "source": "UDS 22"
+  },
+  {
+    "key": "vw_knock_3",
+    "label": "Knock correction · cylinder 3",
+    "unit": "degrees",
+    "service": 34,
+    "address": 8204,
+    "tid": 0,
+    "width": 2,
+    "factor": 0.01,
+    "offset": 0,
+    "format": "int",
+    "period_ms": 100,
+    "id": 37,
+    "validation": {
+      "status": "community-defined",
+      "note": "ECU response decoded using community definitions; physical accuracy is not independently verified."
+    },
+    "source": "UDS 22"
+  },
+  {
+    "key": "vw_knock_4",
+    "label": "Knock correction · cylinder 4",
+    "unit": "degrees",
+    "service": 34,
+    "address": 8205,
+    "tid": 0,
+    "width": 2,
+    "factor": 0.01,
+    "offset": 0,
+    "format": "int",
+    "period_ms": 100,
+    "id": 38,
+    "validation": {
+      "status": "community-defined",
+      "note": "ECU response decoded using community definitions; physical accuracy is not independently verified."
+    },
+    "source": "UDS 22"
+  },
+  {
+    "key": "vw_lambda_actual",
+    "label": "Lambda actual",
+    "unit": "lambda",
+    "service": 34,
+    "address": 4288,
+    "tid": 0,
+    "width": 2,
+    "factor": 0.0009765625,
+    "offset": 0,
+    "format": "uint",
+    "period_ms": 100,
+    "id": 39,
+    "validation": {
+      "status": "community-defined",
+      "note": "ECU response decoded using community definitions; physical accuracy is not independently verified."
+    },
+    "source": "UDS 22"
+  },
+  {
+    "key": "vw_lambda_target",
+    "label": "Lambda target",
+    "unit": "lambda",
+    "service": 34,
+    "address": 62532,
+    "tid": 0,
+    "width": 2,
+    "factor": 3.0517578125e-05,
+    "offset": 0,
+    "format": "uint",
+    "period_ms": 100,
+    "id": 40,
+    "validation": {
+      "status": "community-defined",
+      "note": "ECU response decoded using community definitions; physical accuracy is not independently verified."
+    },
+    "source": "UDS 22"
+  },
+  {
+    "key": "vw_rail_actual",
+    "label": "High-pressure fuel rail actual",
+    "unit": "bar",
+    "service": 34,
+    "address": 8231,
+    "tid": 0,
+    "width": 2,
+    "factor": 0.1,
+    "offset": 0,
+    "format": "uint",
+    "period_ms": 100,
+    "id": 41,
+    "validation": {
+      "status": "community-defined",
+      "note": "ECU response decoded using community definitions; physical accuracy is not independently verified."
+    },
+    "source": "UDS 22"
+  },
+  {
+    "key": "vw_rail_target",
+    "label": "High-pressure fuel rail target",
+    "unit": "bar",
+    "service": 34,
+    "address": 10555,
+    "tid": 0,
+    "width": 2,
+    "factor": 0.1,
+    "offset": 0,
+    "format": "uint",
+    "period_ms": 100,
+    "id": 42,
+    "validation": {
+      "status": "community-defined",
+      "note": "ECU response decoded using community definitions; physical accuracy is not independently verified."
+    },
+    "source": "UDS 22"
+  },
+  {
+    "key": "vw_low_fuel_actual",
+    "label": "Low-pressure fuel actual",
+    "unit": "bar",
+    "service": 34,
+    "address": 8229,
+    "tid": 0,
+    "width": 2,
+    "factor": 0.001,
+    "offset": 0,
+    "format": "uint",
+    "period_ms": 2000,
+    "id": 43,
+    "validation": {
+      "status": "unverified",
+      "note": "Not verified as measured pressure. Repeated 6.666 bar at engine-off and idle; do not use it to assess fuel supply."
+    },
+    "source": "UDS 22"
+  },
+  {
+    "key": "vw_low_fuel_target",
+    "label": "Low-pressure fuel target",
+    "unit": "bar",
+    "service": 34,
+    "address": 10546,
+    "tid": 0,
+    "width": 2,
+    "factor": 0.001,
+    "offset": 0,
+    "format": "uint",
+    "period_ms": 2000,
+    "id": 44,
+    "validation": {
+      "status": "command",
+      "note": "ECU pressure target; the actual low-side sensor reading is not verified."
+    },
+    "source": "UDS 22"
+  },
+  {
+    "key": "vw_wastegate_actual",
+    "label": "Wastegate actual",
+    "unit": "%",
+    "service": 34,
+    "address": 14754,
+    "tid": 0,
+    "width": 2,
+    "factor": -0.01,
+    "offset": 100,
+    "format": "uint",
+    "period_ms": 1000,
+    "id": 45,
+    "validation": {
+      "status": "unverified",
+      "note": "Reference scale: 100 - raw/100. Open/closed direction and end stops have not been independently confirmed."
+    },
+    "source": "UDS 22"
+  },
+  {
+    "key": "vw_wastegate_target",
+    "label": "Wastegate target",
+    "unit": "%",
+    "service": 34,
+    "address": 14755,
+    "tid": 0,
+    "width": 2,
+    "factor": -0.01,
+    "offset": 100,
+    "format": "uint",
+    "period_ms": 1000,
+    "id": 46,
+    "validation": {
+      "status": "unverified",
+      "note": "Reference scale: 100 - raw/100. Target is a command; end-stop direction is unverified."
+    },
+    "source": "UDS 22"
+  },
+  {
+    "key": "vw_torque_actual",
+    "label": "ECU-reported torque",
+    "unit": "Nm",
+    "service": 34,
+    "address": 17276,
+    "tid": 0,
+    "width": 2,
+    "factor": 0.1,
+    "offset": 0,
+    "format": "int",
+    "period_ms": 1000,
+    "id": 47,
+    "validation": {
+      "status": "modelled",
+      "note": "ECU-reported torque, not measured output. Its torque reference point is unverified."
+    },
+    "source": "UDS 22"
+  },
+  {
+    "key": "vw_torque_target",
+    "label": "Requested torque",
+    "unit": "Nm",
+    "service": 34,
+    "address": 17280,
+    "tid": 0,
+    "width": 2,
+    "factor": 0.1,
+    "offset": 0,
+    "format": "int",
+    "period_ms": 1000,
+    "id": 48,
+    "validation": {
+      "status": "unverified",
+      "note": "Torque request definition/reference point unverified. Do not infer intervention from its difference to reported torque."
+    },
+    "source": "UDS 22"
+  },
+  {
+    "key": "vw_oil_temperature",
+    "label": "Oil temperature",
+    "unit": "C",
+    "service": 34,
+    "address": 8239,
+    "tid": 0,
+    "width": 2,
+    "factor": 0.1,
+    "offset": -273.14,
+    "format": "uint",
+    "period_ms": 5000,
+    "id": 49,
+    "validation": {
+      "status": "community-defined",
+      "note": "ECU response decoded using community definitions; physical accuracy is not independently verified."
+    },
+    "source": "UDS 22"
+  },
+  {
+    "key": "vw_misfires_total",
+    "label": "ECU misfire counter",
+    "unit": "count",
+    "service": 34,
+    "address": 10500,
+    "tid": 0,
+    "width": 2,
+    "factor": 1,
+    "offset": 0,
+    "format": "uint",
+    "period_ms": 3000,
+    "id": 50,
+    "validation": {
+      "status": "unverified",
+      "note": "Aggregate ECU counter. Counting/reset window and monitor availability are unverified; zero does not establish no misfires."
+    },
+    "source": "UDS 22"
+  },
+  {
+    "key": "vw_cam_intake",
+    "label": "Intake cam position",
+    "unit": "degrees",
+    "service": 34,
+    "address": 8222,
+    "tid": 0,
+    "width": 2,
+    "factor": -0.1,
+    "offset": 30,
+    "format": "int",
+    "period_ms": 2000,
+    "id": 51,
+    "validation": {
+      "status": "community-defined",
+      "note": "ECU response decoded using community definitions; physical accuracy is not independently verified."
+    },
+    "source": "UDS 22"
+  },
+  {
+    "key": "vw_cam_exhaust",
+    "label": "Exhaust cam position",
+    "unit": "degrees",
+    "service": 34,
+    "address": 8218,
+    "tid": 0,
+    "width": 2,
+    "factor": 0.1,
+    "offset": -24,
+    "format": "int",
+    "period_ms": 2000,
+    "id": 52,
+    "validation": {
+      "status": "community-defined",
+      "note": "ECU response decoded using community definitions; physical accuracy is not independently verified."
+    },
+    "source": "UDS 22"
+  },
+  {
+    "key": "vw_airflow",
+    "label": "Air mass flow",
+    "unit": "kg/h",
+    "service": 34,
+    "address": 8242,
+    "tid": 0,
+    "width": 2,
+    "factor": 1,
+    "offset": 0,
+    "format": "uint",
+    "period_ms": 1000,
+    "id": 53,
+    "validation": {
+      "status": "community-defined",
+      "note": "ECU response decoded using community definitions; physical accuracy is not independently verified."
+    },
+    "source": "UDS 22"
+  },
+  {
+    "key": "m6_misfires_1",
+    "label": "Cylinder 1 · last/current cycle",
+    "unit": "count",
+    "service": 6,
+    "address": 162,
+    "tid": 12,
+    "width": 2,
+    "factor": 1,
+    "offset": 0,
+    "format": "uint",
+    "period_ms": 10000,
+    "id": 54,
+    "validation": {
+      "status": "test-result",
+      "note": "Misfire test result for last/current driving cycle. ECU refresh/reset behavior is unverified; not a live event counter. Bluetooth retains the count; monitor minimum/maximum fields are not transmitted."
+    },
+    "source": "OBD 06"
+  },
+  {
+    "key": "m6_misfire_average_1",
+    "label": "Cylinder 1 · historical average",
+    "unit": "count",
+    "service": 6,
+    "address": 162,
+    "tid": 11,
+    "width": 2,
+    "factor": 1,
+    "offset": 0,
+    "format": "uint",
+    "period_ms": 10000,
+    "id": 55,
+    "validation": {
+      "status": "test-result",
+      "note": "Historical average over recent driving cycles (standard definition: last ten). Not newly detected misfires. Bluetooth retains the count; monitor minimum/maximum fields are not transmitted."
+    },
+    "source": "OBD 06"
+  },
+  {
+    "key": "m6_misfires_2",
+    "label": "Cylinder 2 · last/current cycle",
+    "unit": "count",
+    "service": 6,
+    "address": 163,
+    "tid": 12,
+    "width": 2,
+    "factor": 1,
+    "offset": 0,
+    "format": "uint",
+    "period_ms": 10000,
+    "id": 56,
+    "validation": {
+      "status": "test-result",
+      "note": "Misfire test result for last/current driving cycle. ECU refresh/reset behavior is unverified; not a live event counter. Bluetooth retains the count; monitor minimum/maximum fields are not transmitted."
+    },
+    "source": "OBD 06"
+  },
+  {
+    "key": "m6_misfire_average_2",
+    "label": "Cylinder 2 · historical average",
+    "unit": "count",
+    "service": 6,
+    "address": 163,
+    "tid": 11,
+    "width": 2,
+    "factor": 1,
+    "offset": 0,
+    "format": "uint",
+    "period_ms": 10000,
+    "id": 57,
+    "validation": {
+      "status": "test-result",
+      "note": "Historical average over recent driving cycles (standard definition: last ten). Not newly detected misfires. Bluetooth retains the count; monitor minimum/maximum fields are not transmitted."
+    },
+    "source": "OBD 06"
+  },
+  {
+    "key": "m6_misfires_3",
+    "label": "Cylinder 3 · last/current cycle",
+    "unit": "count",
+    "service": 6,
+    "address": 164,
+    "tid": 12,
+    "width": 2,
+    "factor": 1,
+    "offset": 0,
+    "format": "uint",
+    "period_ms": 10000,
+    "id": 58,
+    "validation": {
+      "status": "test-result",
+      "note": "Misfire test result for last/current driving cycle. ECU refresh/reset behavior is unverified; not a live event counter. Bluetooth retains the count; monitor minimum/maximum fields are not transmitted."
+    },
+    "source": "OBD 06"
+  },
+  {
+    "key": "m6_misfire_average_3",
+    "label": "Cylinder 3 · historical average",
+    "unit": "count",
+    "service": 6,
+    "address": 164,
+    "tid": 11,
+    "width": 2,
+    "factor": 1,
+    "offset": 0,
+    "format": "uint",
+    "period_ms": 10000,
+    "id": 59,
+    "validation": {
+      "status": "test-result",
+      "note": "Historical average over recent driving cycles (standard definition: last ten). Not newly detected misfires. Bluetooth retains the count; monitor minimum/maximum fields are not transmitted."
+    },
+    "source": "OBD 06"
+  },
+  {
+    "key": "m6_misfires_4",
+    "label": "Cylinder 4 · last/current cycle",
+    "unit": "count",
+    "service": 6,
+    "address": 165,
+    "tid": 12,
+    "width": 2,
+    "factor": 1,
+    "offset": 0,
+    "format": "uint",
+    "period_ms": 10000,
+    "id": 60,
+    "validation": {
+      "status": "test-result",
+      "note": "Misfire test result for last/current driving cycle. ECU refresh/reset behavior is unverified; not a live event counter. Bluetooth retains the count; monitor minimum/maximum fields are not transmitted."
+    },
+    "source": "OBD 06"
+  },
+  {
+    "key": "m6_misfire_average_4",
+    "label": "Cylinder 4 · historical average",
+    "unit": "count",
+    "service": 6,
+    "address": 165,
+    "tid": 11,
+    "width": 2,
+    "factor": 1,
+    "offset": 0,
+    "format": "uint",
+    "period_ms": 10000,
+    "id": 61,
+    "validation": {
+      "status": "test-result",
+      "note": "Historical average over recent driving cycles (standard definition: last ten). Not newly detected misfires. Bluetooth retains the count; monitor minimum/maximum fields are not transmitted."
+    },
+    "source": "OBD 06"
+  },
+  {
+    "key": "air_charge",
+    "label": "Estimated air mass per cylinder event",
+    "unit": "mg/event",
+    "service": 0,
+    "address": 0,
+    "tid": 0,
+    "width": 4,
+    "factor": 1,
+    "offset": 0,
+    "format": "float",
+    "period_ms": 1000,
+    "id": 62,
+    "validation": {
+      "status": "estimated",
+      "note": "Calculated from airflow and RPM for four cylinders/four strokes; not ECU cylinder filling."
+    },
+    "source": "Calculated"
+  }
+]

@@ -1,82 +1,95 @@
-WATTUNE USB + BLUETOOTH — 7 December 2026
+WATTUNE 0.2 — ALL-CHANNEL PHONE LOGGER
 
-ONE ADAPTER FIRMWARE
-The a0-combined build provides the existing Wattune desktop USB transport
-and encrypted iPhone Bluetooth logging in one image. No firmware switching
-is needed between these two Wattune clients. This is a dedicated read-only
-logger, not a general ESP32RET/GVRET adapter or ECU flashing tool.
+One A0 firmware supports both the existing desktop USB connection and iPhone
+Bluetooth. The phone now defines the same 61 direct measurements as the
+desktop, plus estimated air mass per cylinder event: 62 definitions total.
+Defined does not mean available: unsupported/declined channels stay blank.
+Unverified values keep their warnings in the phone view and imported logs.
+The A0 remains a read-only telemetry adapter; no ECU programming was added.
 
-PHONE: initial real-car channels are standard OBD RPM and vehicle speed.
-DESKTOP: the existing approved OBD, VW UDS and Mode 06 requests remain
-supported, including groups of up to eight UDS measurement identifiers.
-The existing desktop VIN/ECU identity checks remain in the desktop software.
-Phone readings are generic OBD; the phone does not independently verify VIN.
-Its GLI profile label must not be mistaken for verified ECU identification.
+COLLECTION
+Standard OBD support masks determine which standard channels are requested.
+VW reads require matching 5G0906259Q / 0007 / 06K907425J /
+EV_ECM20TFS0205G0906259Q. This verifies an ECU software fingerprint, not VIN.
+Mismatch or missing identity disables autonomous VW and Mode 06 collection.
+Mode 06 support is checked, and exact record lengths, MID, TID uniqueness
+and unit 24 are validated. These are cycle results, not live misfire events.
+USB retains the desktop's existing identity checks and read-only allowlist.
 
-One gateway owns the physical ECU conversation at a time. USB has priority.
-The phone shares USB RPM/speed replies when available and polls in gaps.
-Phone-only polling targets one request per 100 ms, alternating RPM/speed
-(approximately 5 Hz each if the ECU responds). This is a target, not a
-measured vehicle rate. Simultaneous desktop activity can change phone rates.
-Each sample is marked with ECU-response time, not Bluetooth arrival time.
-There is no fake reading or zero substitution when the ECU does not reply.
+One gateway handles ECU conversations. USB requests have priority; the phone
+can reuse compatible USB responses. The phone schedules RPM/speed at a 50 ms
+requested interval, critical VW groups at 100 ms, other channels more slowly,
+and cylinder monitor results at 10 s. These are targets, not measured rates.
+Grouped VW reads fall back from eight to three to one identifier on failure.
+Unsupported reads are disabled for that recording; other failures back off.
+No ECU values are fabricated when a response is missing. The derived air-mass
+estimate requires fresh airflow and RPM and retains its estimated label.
 
-The firmware accepts only the documented read allowlist. It blocks other
-CAN addresses, diagnostic writes, session changes, unlocking, coding,
-clearing faults, routines and flashing. Multi-frame USB requests are fully
-assembled and checked before any part reaches the car. Both ISO-TP sides
-respect flow control, sequence order, bounds and timeouts. Disconnected
-ECU reads time out; bus-off requires a power cycle rather than automatic
-unbounded retries. No reads start just because the adapter receives power:
-start a phone recording or connect/start the desktop logger explicitly.
+THROUGHPUT
+BLE v2 still uses 20-byte notifications, even at minimum ATT MTU 23. Up to
+eight readings can be in flight. The phone appends small journal batches,
+flushes them to disk, then cumulatively acknowledges saved readings. It
+limits UI refreshes and retains a bounded replay cache. Recovery reads the
+journal incrementally instead of loading every line into memory at once.
+The adapter has a 2048-reading RAM buffer. Real phone polling pauses above
+1536 queued readings while the phone catches up; simultaneous USB reads can
+still add readings. Buffer overflow produces visible sequence gaps. Adapter
+power loss loses unsent RAM readings. No unlimited buffering is promised.
+Collection stops after 60 s without contact or after 24 h. The phone displays
+received/acquired readings per second, buffer use, missing readings, channel
+age, latest acquisition interval, save time and read failures/retries.
+
+BUILT-IN SIMULATION TEST — NO FIRMWARE SWITCH NEEDED
+Keep A0 connected only by USB to the laptop for the first test.
+On the updated iPhone app, select 200 combined readings/second and tap
+Test Bluetooth throughput. All 62 channels receive clearly simulated data.
+Stop/save after two minutes, then try 400/second with the screen locked for
+five minutes. Export both .wattune files for analysis. These are requested
+simulation rates, not a claim that the iPhone has sustained them yet.
+This mode generates no phone-initiated vehicle requests. An independently
+running desktop client can still issue its own authorized reads.
+Simulation recordings are marked in every packet and import only into the
+separate demo-imports directory, never the car's real drive history.
+Look for all 62 channels, no missing samples, stable buffer occupancy and
+receipt rates near the selected rate. A rising buffer, acquisition pause or
+missing readings means the selected rate needs further work. A short pass
+does not establish long background/CarPlay reliability.
+
+UPDATE ON MAC
+Pull this repository. Open ios/Wattune.xcodeproj, select your iPhone and
+personal signing team, then Run. The new firmware requires this v2 app.
+The expanded Swift source and new Swift tests still need Xcode verification
+on your Mac; Windows cannot build the iOS app. Pure protocol tests can be run
+with swift test in ios. Existing v1 recordings remain readable/importable.
+Finish or save any older active recording as interrupted before starting v2.
+The BLE service and saved pairing code are unchanged.
+
+WINDOWS
+Use the updated Import Phone Recording.exe in C:\Wattune. It now preserves
+all supported channels, source labels and interpretation warnings in normal
+Wattune CSV/JSONL/metadata files. Sharing remains manual. No cloud is required.
+A recording has a 64 MB limit shown in the app: save/start another recording
+before that limit. At the synthetic test's file density this is roughly
+22 minutes at 400 readings/s; actual journal size varies. Automatic recording
+rotation is not implemented. A small tail is reserved for interrupted saves.
+
+VERIFICATION AND LIMITS
+Both firmware images compile. The CAN-disabled bench runs 482 on-device
+assertions, including all-channel acquisition, wrong-ECU rejection, grouped
+read fallback, malformed replies, buffer overflow and cumulative ACKs.
+Existing desktop USB reads pass against the simulated ECU. 30 Python tests
+pass, including old-file compatibility and all-channel import. A generated
+120000-reading file (five simulated minutes at 400/s) validates all channels
+without missing/duplicate readings. This is NOT an iPhone/Bluetooth benchmark.
+No new real-car validation or physical-sensor calibration was performed.
+Actual throughput, iOS background behavior and real measurement accuracy
+remain to be tested. New protection/intervention flags were not guessed.
 
 BUILD
-Use PlatformIO: pio run -d firmware -e a0-combined
-Pinned Espressif32 6.10.0, Arduino 2.0.17, ESP32 board without PSRAM.
-A0 CAN: RX4, TX5, enable pins13/21 low, 500 kbit/s, 7E0/7E8.
-USB: 1,000,000 baud, Wattune LAWICEL transmit / GVRET text receive subset.
-The local USB command WATTUNE? reports mode and counters without querying
-or changing the vehicle. Arbitrary adapter configuration is unsupported.
-
-BENCH BUILD
+pio run -d firmware -e a0-combined
 pio run -d firmware -e a0-bench
-This image does not initialize CAN. It runs transport/gateway assertions
-on the ESP32, then supplies a simulated ECU for desktop integration tests.
-Its BLE readings are always marked simulation. It is never a car-test image.
-Builds do not automatically upload. Keep the verified original 16 MB device
-backup private; it can contain saved wireless settings. Restoration by
-writing that backup has not been tested.
-
-IPHONE UPDATE
-On the Mac, pull this repository and reopen ios/Wattune.xcodeproj. Select
-your iPhone and personal team, then Run. Updated labels distinguish real
-car readings from simulation. The updated Swift UI still needs an Xcode
-build on your Mac; Windows cannot perform that verification.
-Keep the current pairing: the adapter retains its saved passkey and bonds.
-It may still display the old cached device name briefly; the service UUID
-is unchanged. No need to pair through iPhone Settings before opening Wattune.
-
-FIRST CAR TEST
-After the adapter is installed and the phone app is updated:
-1. Park, ignition on, engine off. Connect A0 to the car. USB can remain
-   connected for comparison with the desktop; Bluetooth does not require it.
-2. Start a short phone recording. Expect real RPM=0 and speed=0, with samples
-   increasing. No readings means check the connection/ignition, not success.
-3. If that passes, test at idle outdoors, parking brake set, without revving.
-   Compare phone RPM with the desktop, stop/save, and inspect both logs.
-4. Test 5–10 minutes with the screen locked before a normal drive. Do not
-   operate the phone or laptop while driving. No performance run is needed.
-Real-car operation, simultaneous live USB/BLE rates, and long locked-screen
-recording remain unvalidated until those tests are completed.
-
-RECORDINGS AND LIMITS
-Use Share in the iPhone app, transfer the .wattune file to Windows, and open
-Import Phone Recording.exe. Real files go into the existing desktop history;
-simulated files are isolated in demo-imports. Importing the same file twice
-is safe. Sync is manual; no automatic cloud or home Wi-Fi upload exists.
-512 samples are buffered in adapter RAM. Overflow is reported through
-sequence gaps. Power loss loses unsent RAM readings. Collection stops after
-60 seconds without phone contact, or 24 hours per stream. The phone commits
-each packet before ACK. iOS can still suspend/terminate an app; force-quitting
-can prevent restoration. Journals are limited to 64 MB. Empty recordings
-contain no vehicle data and cannot be imported as drives.
+Pinned espressif32 6.10.0 / Arduino 2.0.17, no PSRAM. USB 1000000 baud.
+A0 CAN RX4/TX5, enable pins13/21 low, 500 kbit/s, ECU 7E0/7E8 only.
+Bench image never initializes CAN. Build does not automatically upload.
+Keep the original private 16 MB device backup; restoration by writing it has
+not been tested. WATTUNE? is a local status command and makes no car request.

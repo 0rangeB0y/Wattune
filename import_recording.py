@@ -16,6 +16,7 @@ import tempfile
 import uuid
 
 from protocol import Packet, SAMPLE, STATUS, ACTIVE
+from measurements import CATALOG, BY_KEY
 
 MAX_BYTES = 64 * 1024 * 1024
 
@@ -38,6 +39,8 @@ def read_journal(path):
     seen = {}
     events = []
     last_status = None
+    version = None
+    software_matched = False
     digest = hashlib.sha256()
     total_bytes = 0
     with path.open("rb") as handle:
@@ -75,9 +78,9 @@ def read_journal(path):
             if stream is None:
                 if packet.kind != STATUS:
                     raise ValueError("A status timestamp must precede the first sample")
-                stream, demo = packet.stream, packet.demo
+                stream, demo, version = packet.stream, packet.demo, packet.version
                 anchor = (received, packet.tick_ms)
-            if packet.stream != stream or packet.demo != demo:
+            if packet.stream != stream or packet.demo != demo or packet.version != version:
                 raise ValueError("Adapter restarted or data sources changed; split this recording")
             if packet.tick_ms > 86_400_000:
                 raise ValueError("Stream exceeds the one-day v1 duration limit")
@@ -86,6 +89,7 @@ def read_journal(path):
                     raise ValueError("Status sequence moved backwards")
                 produced = packet.sequence
                 last_status = packet
+                software_matched |= packet.version == 2 and packet.health[0] == 2
                 continue
             identity = (packet.tick_ms, packet.pid, packet.raw)
             if packet.sequence in seen:
@@ -101,9 +105,11 @@ def read_journal(path):
             seen[packet.sequence] = identity
             captured = anchor[0] + timedelta(milliseconds=packet.tick_ms-anchor[1])
             key, unit, value = packet.reading()
+            definition = BY_KEY[key]
+            if key == "faults": value = {"count": value, "mil": bool(packet.raw[0] & 128)}
             events.append({"timestamp_utc": captured.isoformat(), "updated": captured.timestamp(),
                            "elapsed_mono_s": packet.tick_ms/1000, "channel": key, "unit": unit,
-                           "value": value, "raw_hex": packet.raw.hex().upper(), "source": "OBD 01 over BLE",
+                           "value": value, "raw_hex": packet.raw.hex().upper(), "source": definition["source"] + " over BLE", "validation": definition["validation"],
                            "sequence": packet.sequence, "stream_id": stream,
                            "received_utc": received.isoformat(), "simulated": demo,
                            "timestamp_basis": "adapter clock anchored to first phone status receipt"})
@@ -114,7 +120,7 @@ def read_journal(path):
     gaps += max(0, produced-last_seq)
     return {"header": header, "events": events, "demo": demo, "sha256": digest.hexdigest(),
             "complete": complete, "missing": gaps, "duplicates": duplicates,
-            "stream": stream, "produced": produced}
+            "stream": stream, "produced": produced, "wire_version": version, "software_matched": software_matched}
 
 
 @contextmanager
@@ -178,13 +184,15 @@ def publish(parsed, directory):
             "reason": "Imported phone recording" if parsed["complete"] else "Phone recording interrupted or not fully drained",
             "source": "SIMULATED BLE prototype" if parsed["demo"] else "Macchina A0 / Wattune iPhone BLE",
             "sampling": "One row per newly acquired reading. Hardware elapsed timestamps; UTC is estimated from phone receipt. No forward filling.",
-            "units": {"rpm": "rpm", "speed": "km/h"},
+            "units": {e["channel"]:e["unit"] for e in events},
+            "channel_catalog": {e["channel"]:BY_KEY[e["channel"]] for e in events},
             "context": {"vehicle_profile": "jetta-gli", "identity_verified": False,
-                        "profile_note": "Phone profile selection; this prototype does not verify VIN or ECU identity.",
+                        "ecu_software_matched": parsed["software_matched"] and not parsed["demo"],
+                        "profile_note": "VIN not verified by phone. VW reads require matching ECU software fingerprint; simulation never proves identity.",
                         "mobile": {"session_id": parsed["header"]["id"], "sha256": parsed["sha256"],
                                    "stream_id": parsed["stream"], "simulated": parsed["demo"],
                                    "missing_samples": parsed["missing"], "duplicate_packets": parsed["duplicates"],
-                                   "complete": parsed["complete"], "channels": ["rpm", "speed"]}}}
+                                   "complete": parsed["complete"], "wire_version": parsed["wire_version"], "channels": sorted({e["channel"] for e in events})}}}
     if parsed["missing"]:
         meta["reason"] += f"; {parsed['missing']} missing samples"
     # Publish metadata last: Wattune cannot list an incomplete import. Temporary
@@ -195,13 +203,19 @@ def publish(parsed, directory):
             for event in events:
                 raw.write(json.dumps(event, allow_nan=False)+"\n")
         with (staging / "csv").open("w", encoding="utf-8", newline="") as handle:
-            fields = ["timestamp_utc", "elapsed_s", "updated_channels", "rpm_rpm", "rpm_age_ms", "speed_km_h", "speed_age_ms"]
+            keys = sorted({e["channel"] for e in events})
+            columns = {k:k+"_"+BY_KEY[k]["unit"].replace("/","_") for k in keys}
+            fields = ["timestamp_utc", "elapsed_s", "updated_channels", "mil_on"]
+            for k in keys: fields += [columns[k], k+"_age_ms", k+"_raw_hex"]
             writer = csv.DictWriter(handle, fieldnames=fields)
             writer.writeheader()
             for e in events:
                 key = e["channel"]
-                writer.writerow({"timestamp_utc": e["timestamp_utc"], "elapsed_s": e["elapsed_mono_s"],
-                                 "updated_channels": key, "rpm_rpm" if key == "rpm" else "speed_km_h": e["value"], key+"_age_ms": 0})
+                row = {"timestamp_utc":e["timestamp_utc"], "elapsed_s":e["elapsed_mono_s"],
+                       "updated_channels":key, columns[key]:e["value"]["count"] if key=="faults" else e["value"],
+                       key+"_age_ms":0, key+"_raw_hex":e["raw_hex"]}
+                if key=="faults": row["mil_on"]=e["value"]["mil"]
+                writer.writerow(row)
         (staging / "meta").write_text(json.dumps(meta, indent=2, allow_nan=False), encoding="utf-8")
         published = []
         try:

@@ -11,7 +11,31 @@ final class WireTests: XCTestCase {
         XCTAssertTrue(packet.demo)
     }
     func testControlVector() {
-        XCTAssertEqual(BLEPacket.command(1, stream: 0x12345678).hex, "01017856341200000000")
+        XCTAssertEqual(BLEPacket.command(1, stream: 0x12345678).hex, "02017856341200000000")
+    }
+    func testV2GoldenVector() throws {
+        let packet = try BLEPacket(XCTUnwrap(Data(hex: "570201017856341201000000640000000fa00000")))
+        XCTAssertEqual(packet.value, 1000)
+        XCTAssertEqual(packet.definition?.key, "rpm")
+        XCTAssertEqual(packet.version, 2)
+    }
+    func testEveryV2ChannelFitsOneNotification() throws {
+        XCTAssertEqual(MeasurementDefinition.all.count, 62)
+        for definition in MeasurementDefinition.all {
+            var bytes = [UInt8](repeating: 0, count: 20)
+            bytes[0] = 0x57; bytes[1] = 2; bytes[2] = definition.id; bytes[3] = 1
+            bytes[4] = 1; bytes[8] = 1
+            let packet = try BLEPacket(Data(bytes))
+            XCTAssertEqual(packet.definition?.key, definition.key)
+            XCTAssertTrue(packet.value.isFinite)
+        }
+    }
+    func testV2StatusAndInvalidPadding() throws {
+        let status = try BLEPacket(XCTUnwrap(Data(hex: "5702000601000000000000000000000002000603")))
+        XCTAssertTrue(status.active); XCTAssertTrue(status.throttled)
+        XCTAssertEqual(status.identity, 2); XCTAssertEqual(status.buffered, 1536)
+        XCTAssertEqual(status.readErrors, 3)
+        XCTAssertThrowsError(try BLEPacket(XCTUnwrap(Data(hex: "570201010100000001000000000000000fa00001"))))
     }
     func testBadPackets() {
         XCTAssertThrowsError(try BLEPacket(Data(repeating: 0, count: 20)))

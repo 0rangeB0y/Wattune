@@ -16,8 +16,8 @@ try:
     deadline=time.monotonic()+2; data=b''
     while time.monotonic()<deadline:
         data+=adapter.serial.read(2048)
-        if b'WATTUNE mode=bench' in data:break
-    assert b'WATTUNE mode=bench' in data, 'Refusing tests: bench image not confirmed'
+        if b'WATTUNE wire=2 mode=bench' in data:break
+    assert b'WATTUNE wire=2 mode=bench' in data, 'Refusing tests: bench image not confirmed'
     start=time.monotonic()
     for i in range(50):
         assert adapter.query(1,12)==bytes.fromhex('0c80')
@@ -29,7 +29,8 @@ try:
         dids=[c.did for c in list(UDS_CHANNELS.values())[:count]]
         assert adapter.read_dids(dids)=={d:b'\x12\x34' for d in dids}
         results.append({'test':f'{count} grouped UDS identifiers','passed':True})
-    assert adapter.read_monitor(0xa2)==bytes(9)
+    from monitors import decode_monitor
+    assert {k:v['value'] for k,v in decode_monitor(0xa2,adapter.read_monitor(0xa2)).items()} == {'m6_misfire_average_1':2,'m6_misfires_1':2}
     results.append({'test':'multi-frame Mode 06 response','passed':True})
     # Same requests, conservative host flow-control separation.
     adapter.rx_stmin=10

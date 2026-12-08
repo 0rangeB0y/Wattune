@@ -1,6 +1,6 @@
 import Foundation
 
-// Every sample is flushed before its BLE acknowledgement. Keep this queue on
+// Batches are flushed before cumulative BLE acknowledgements. Keep this queue on
 // the CoreBluetooth main queue: no concurrent journal writes or ACK races.
 final class PhoneJournal {
     static let directory = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -9,13 +9,16 @@ final class PhoneJournal {
     let stream: UInt32
     private var handle: FileHandle?
     private var seen = [UInt32: Data]()
+    private var seenOrder = [UInt32](repeating: 0, count: 4096)
     private(set) var lastSequence: UInt32 = 0
     private(set) var lastTick: UInt32 = 0
     private(set) var missing: UInt32 = 0
     private(set) var count = 0
     private(set) var lastStatus: BLEPacket?
     private(set) var demo: Bool?
+    private var wireVersion: UInt8?
     private var bytesWritten: UInt64 = 0
+    var storageMB: Double { Double(bytesWritten) / (1024 * 1024) }
     var drained: Bool { lastStatus.map { !$0.active && $0.sequence == lastSequence } ?? false }
 
     static func prepareDirectory() throws {
@@ -47,16 +50,33 @@ final class PhoneJournal {
     }
     private init(existing: URL) throws {
         url = existing
-        let data = try Data(contentsOf: existing)
-        guard data.count <= 64 * 1024 * 1024, data.last == 10 else {
-            throw WireError.invalid("The saved journal has an incomplete tail. Export it for recovery; it has not been overwritten.")
+        let reader = try FileHandle(forReadingFrom: existing)
+        defer { try? reader.close() }
+        var pending = Data()
+        var totalBytes = 0
+        func nextRow() throws -> [String: Any]? {
+            while true {
+                if let newline = pending.firstIndex(of: 10) {
+                    let line = Data(pending[..<newline])
+                    pending.removeSubrange(...newline)
+                    guard line.count <= 8192, let row = try JSONSerialization.jsonObject(with: line) as? [String: Any] else { throw WireError.invalid("Invalid journal line.") }
+                    return row
+                }
+                guard pending.count <= 8192 else { throw WireError.invalid("Oversized journal line.") }
+                let chunk = try reader.read(upToCount: 65536) ?? Data()
+                if chunk.isEmpty {
+                    guard pending.isEmpty else { throw WireError.invalid("The saved journal has an incomplete tail. Export it for recovery; it has not been overwritten.") }
+                    return nil
+                }
+                totalBytes += chunk.count
+                guard totalBytes <= 64 * 1024 * 1024 else { throw WireError.invalid("Recording exceeds the storage limit.") }
+                pending.append(chunk)
+            }
         }
-        let rows = try data.split(separator: 10).map { try JSONSerialization.jsonObject(with: Data($0)) as? [String: Any] }
-        guard let header = rows.first ?? nil, header["type"] as? String == "session",
+        guard let header = try nextRow(), header["type"] as? String == "session",
               let id = header["stream_id"] as? NSNumber, id.uint32Value != 0 else { throw WireError.invalid("Invalid saved recording.") }
         stream = id.uint32Value
-        for row in rows.dropFirst() {
-            guard let row = row else { throw WireError.invalid("Invalid journal line.") }
+        while let row = try nextRow() {
             // A crash after the final durable footer but before rename is recoverable.
             if row["type"] as? String == "end" {
                 let saved = Self.directory.appendingPathComponent("Recovered-\(UUID().uuidString).wattune")
@@ -69,19 +89,23 @@ final class PhoneJournal {
         handle = try FileHandle(forWritingTo: existing)
         bytesWritten = try handle!.seekToEnd()
     }
-    static func timestamp() -> String {
-        let formatter = ISO8601DateFormatter(); formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return formatter.string(from: Date())
-    }
-    private func append(_ row: [String: Any]) throws {
+    private static let timestampFormatter: ISO8601DateFormatter = {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter
+    }()
+    static func timestamp() -> String { timestampFormatter.string(from: Date()) }
+    private func append(_ row: [String: Any], durable: Bool = true) throws {
         var data = try JSONSerialization.data(withJSONObject: row, options: [.sortedKeys]); data.append(10)
-        guard bytesWritten + UInt64(data.count) <= 64 * 1024 * 1024, let handle = handle else { throw WireError.invalid("Recording storage limit reached or file closed.") }
-        try handle.write(contentsOf: data); try handle.synchronize()
+        let limit: UInt64 = row["type"] as? String == "end" ? 64 * 1024 * 1024 : 64 * 1024 * 1024 - 1024
+        guard bytesWritten + UInt64(data.count) <= limit, let handle = handle else { throw WireError.invalid("Recording storage limit reached or file closed.") }
+        try handle.write(contentsOf: data); if durable { try handle.synchronize() }
         bytesWritten += UInt64(data.count)
     }
-    // Validate without mutating the durable state; only commit after the write.
+    // Validate before appending. ACKs follow flush(), never just this in-memory state.
     private func check(_ packet: BLEPacket) throws -> Bool {
         guard packet.stream == stream else { throw WireError.invalid("The adapter stream changed. Save this recording as interrupted.") }
+        if let wireVersion = wireVersion, packet.version != wireVersion { throw WireError.invalid("Wire format changed during recording.") }
         if let demo = demo, packet.demo != demo { throw WireError.invalid("Recording source changed.") }
         if packet.kind == 2 {
             guard packet.sequence >= lastSequence, packet.sequence >= (lastStatus?.sequence ?? 0) else { throw WireError.invalid("Adapter status moved backwards.") }
@@ -97,19 +121,23 @@ final class PhoneJournal {
     }
     @discardableResult private func validate(_ packet: BLEPacket) throws -> Bool {
         guard try check(packet) else { return false }
-        demo = packet.demo
+        demo = packet.demo; wireVersion = packet.version
         if packet.kind == 2 { lastStatus = packet }
         else {
             missing += packet.sequence - lastSequence - 1
-            lastSequence = packet.sequence; lastTick = packet.tick; seen[packet.sequence] = packet.bytes; count += 1
+            lastSequence = packet.sequence; lastTick = packet.tick
+            let slot = count % seenOrder.count
+            seen.removeValue(forKey: seenOrder[slot]); seenOrder[slot] = packet.sequence
+            seen[packet.sequence] = packet.bytes; count += 1
         }
         return true
     }
     @discardableResult func accept(_ packet: BLEPacket) throws -> Bool {
         guard try check(packet) else { return false } // already persisted; caller may ACK again
-        try append(["type": "packet", "received_utc": Self.timestamp(), "packet_hex": packet.bytes.hex])
+        try append(["type": "packet", "received_utc": Self.timestamp(), "packet_hex": packet.bytes.hex], durable: false)
         return try validate(packet)
     }
+    func flush() throws { guard let handle = handle else { throw WireError.invalid("Recording is closed.") }; try handle.synchronize() }
     func finish(interrupted: Bool) throws -> URL {
         try append(["type": "end", "reason": interrupted ? "interrupted" : "stopped"])
         try handle?.close(); handle = nil

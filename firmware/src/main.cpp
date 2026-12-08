@@ -8,9 +8,11 @@
 #include "wire.h"
 
 #include "gateway.h"
+#include "collector.h"
 #if WATTUNE_BENCH
 #include "bench_ecu.h"
 #include "gateway_tests.h"
+#include "collector_tests.h"
 #else
 #include <driver/twai.h>
 #endif
@@ -20,13 +22,15 @@ const char* serviceUUID="7bc01000-96ce-4cce-a5a0-8d567b11e001";
 const char* dataUUID="7bc01001-96ce-4cce-a5a0-8d567b11e001";
 const char* controlUUID="7bc01002-96ce-4cce-a5a0-8d567b11e001";
 BLECharacteristic* dataCharacteristic;
-Ring<512> samples;
+Ring<2048> samples;
 struct Command { uint8_t bytes[10]; };
 QueueHandle_t commands;
 volatile bool connected=false, authenticated=false, needsAdvertising=false;
 uint32_t passkey, stream, sequence=0, epoch=0, lastSample=0, lastSend=0;
 uint32_t lastStatus=0, lastContact=0, sentSequence=0;
-bool active=false, statusPending=false;
+bool active=false, statusPending=false, streamSimulation=false;
+uint32_t highestSent=0, lastProgress=0;
+uint16_t simulationRate=200;
 
 #if WATTUNE_BENCH
 constexpr uint8_t sourceFlag=1;
@@ -53,11 +57,24 @@ bool ecuFrame(void*, const Frame& f) {
     return twai_transmit(&message,0)==ESP_OK;
 #endif
 }
-void vehicleSample(void*, uint8_t pid,uint16_t value,uint32_t now) {
-    if(!active)return;
-    samples.push(packet(1,sourceFlag,stream,++sequence,now-epoch,pid,value));
+void legacySample(void*,uint8_t,uint16_t,uint32_t) {}
+Gateway gateway(hostFrame,ecuFrame,legacySample,nullptr);
+void measurementSample(void*,uint8_t channel,const uint8_t* raw,size_t width,uint32_t now) {
+    if(!active || streamSimulation)return;
+    samples.push(packetV2(channel,sourceFlag,stream,++sequence,now-epoch,raw,width));
 }
-Gateway gateway(hostFrame,ecuFrame,vehicleSample,nullptr);
+Collector collector(gateway,measurementSample,nullptr);
+void responseReceived(void*,const uint8_t* req,size_t rn,const uint8_t* data,size_t n,bool phone,uint32_t now) {
+    collector.receive(req,rn,data,n,phone,now);
+}
+void simulatedSample(uint32_t now) {
+    const auto& m=measurements[sequence%measurementCount];uint8_t raw[4]{};
+    unsigned value=m.width==1?80:3200;
+    if(m.service==6)value=0;
+    if(m.service==0) {float f=250.f;memcpy(&value,&f,4);}
+    for(size_t i=0;i<m.width;i++)raw[m.width-1-i]=value>>(i*8);
+    samples.push(packetV2(m.id,1,stream,++sequence,now-epoch,raw,m.width));
+}
 char serialLine[32]{}; size_t serialAt=0; bool serialOverflow=false;
 void serviceVehicle(uint32_t now) {
     // Bound serial work per loop so BLE commands and CAN receive never starve.
@@ -65,10 +82,10 @@ void serviceVehicle(uint32_t now) {
         char c=Serial.read();
         if(c=='\r') {
             if(!serialOverflow && serialAt==8 && memcmp(serialLine,"WATTUNE?",8)==0) {
-                Serial.printf("WATTUNE mode=%s completed=%lu timeouts=%lu rejected=%lu dropped=%lu active=%u\n",
+                Serial.printf("WATTUNE wire=2 mode=%s completed=%lu timeouts=%lu rejected=%lu dropped=%lu active=%u identity=%u queued=%u\n",
                     WATTUNE_BENCH?"bench":"live",(unsigned long)gateway.completed,
                     (unsigned long)gateway.timeouts,(unsigned long)gateway.rejected,
-                    (unsigned long)samples.dropped,active);
+                    (unsigned long)samples.dropped,active,collector.identity,unsigned(samples.size()));
             }
             Frame f;
             if(!serialOverflow && parseUSB(serialLine,serialAt,f))gateway.usb(f,now);
@@ -78,7 +95,9 @@ void serviceVehicle(uint32_t now) {
             else serialOverflow=true;
         }
     }
-    gateway.phoneActive=active;
+    gateway.phoneActive=false;
+    collector.enabled=active && !streamSimulation;
+    collector.backpressure=samples.size()>=1536;
 #if WATTUNE_BENCH
     bench.poll(now); Frame frame;
     for(unsigned i=0;i<32 && bench.pop(frame);i++)gateway.can(frame,now);
@@ -89,7 +108,8 @@ void serviceVehicle(uint32_t now) {
         Frame f; memcpy(f.b,message.data,8); gateway.can(f,now);
     }
 #endif
-    gateway.poll(now,active);
+    gateway.poll(now,false);
+    collector.poll(now);
 }
 uint32_t newStream() { uint32_t id; do { id=esp_random(); } while(!id); return id; }
 class ServerCallbacks : public BLEServerCallbacks {
@@ -110,7 +130,7 @@ class SecurityCallbacks : public BLESecurityCallbacks {
 class ControlCallbacks : public BLECharacteristicCallbacks {
     void onWrite(BLECharacteristic* characteristic) override {
         auto value=characteristic->getValue();
-        if (!authenticated || value.size()!=10 || uint8_t(value[0])!=1) return;
+        if (!authenticated || value.size()!=10 || uint8_t(value[0])!=2) return;
         Command command; memcpy(command.bytes, value.data(), 10);
         xQueueSend(commands, &command, 0); // only loop() mutates stream/buffer state
     }
@@ -124,6 +144,7 @@ void setup() {
 #if WATTUNE_BENCH
     delay(300);
     unsigned checks=0; int failed=runGatewayTests(checks);
+    if(!failed)failed=runCollectorTests(checks);
     Serial.printf("WATTUNE BENCH SELFTEST %s checks=%u line=%d\n",failed?"FAIL":"PASS",checks,failed);
     if(failed)while(true)delay(1000);
     Serial.println("Wattune USB + BLE BENCH: CAN DISABLED; simulated ECU.");
@@ -147,6 +168,7 @@ void setup() {
     preferences.end();
     Serial.printf("Pairing code (keep private): %06u\n", passkey);
     stream=newStream(); epoch=millis();
+    gateway.response=responseReceived;
     commands=xQueueCreate(16, sizeof(Command));
     BLEDevice::init(WATTUNE_BENCH ? "Wattune A0 BENCH" : "Wattune A0");
     BLEDevice::setEncryptionLevel(ESP_BLE_SEC_ENCRYPT_MITM);
@@ -179,10 +201,11 @@ void loop() {
     while (xQueueReceive(commands, &command, 0)==pdTRUE) {
         const uint8_t op=command.bytes[1];
         const uint32_t requested=get32(command.bytes+2), ack=get32(command.bytes+6);
-        if (op==1 && requested!=0 && ack==0) {
+        if ((op==1 && ack==0 || op==6 && (ack==200 || ack==400)) && requested!=0) {
             if (!active && !samples.front()) {
                 stream=requested; sequence=0; epoch=now; samples.clear();
-                active=true; lastSample=now; sentSequence=0;
+                active=true; lastSample=now; sentSequence=highestSent=0; lastProgress=now;
+                streamSimulation=op==6; simulationRate=op==6?ack:200; collector.reset();
             }
             statusPending=true; lastContact=now;
         } else if (op==3) {
@@ -194,7 +217,7 @@ void loop() {
             active=false; samples.clear(); sentSequence=0;
             statusPending=true; lastContact=now;
         } else if (requested==stream && op==4) {
-            if (samples.ack(stream, ack)) { sentSequence=0; }
+            if (ack<=highestSent && samples.acknowledgeThrough(stream, ack)) { lastProgress=now; }
             lastContact=now;
         }
     }
@@ -203,14 +226,24 @@ void loop() {
         active=false; statusPending=true;
     }
     serviceVehicle(now);
+    if(active && streamSimulation) {
+        // Millisecond phase accumulator: exact 200 or 400 combined samples/s.
+        uint32_t producedTarget=uint64_t(uint32_t(now-epoch))*simulationRate/1000;
+        for(unsigned i=0;i<4 && sequence<producedTarget;i++)simulatedSample(now);
+    }
     if (connected && authenticated) {
         if (statusPending || uint32_t(now-lastStatus)>1000) {
-            notifyPacket(packet(2, sourceFlag|(active?2:0), stream, sequence, uint32_t(now-epoch)>86400000?86400000:now-epoch));
+            uint8_t health[]={uint8_t(streamSimulation?0:collector.identity),uint8_t(samples.size()),uint8_t(samples.size()>>8),uint8_t(collector.failures>255?255:collector.failures)};
+            notifyPacket(packetV2(0,(streamSimulation?1:sourceFlag)|(active?2:0)|(!streamSimulation && collector.backpressure?4:0),stream,sequence,uint32_t(now-epoch)>86400000?86400000:now-epoch,health,4));
             statusPending=false; lastStatus=now;
         }
-        const Packet* p=samples.front();
-        if (p && (get32(p->bytes+8)!=sentSequence || uint32_t(now-lastSend)>=500)) {
-            notifyPacket(*p); sentSequence=get32(p->bytes+8); lastSend=now;
+        if(uint32_t(now-lastProgress)>=500 && uint32_t(now-lastSend)>=500)sentSequence=0;
+        // At most eight unacknowledged notifications. ACKs follow durable phone writes.
+        for(size_t i=0;i<8 && i<samples.size();i++) {
+            const Packet* p=samples.at(i);const uint32_t seq=get32(p->bytes+8);
+            if(seq<=sentSequence)continue;
+            notifyPacket(*p);sentSequence=seq;if(seq>highestSent)highestSent=seq;lastSend=now;
+            break;
         }
     }
     delay(2);

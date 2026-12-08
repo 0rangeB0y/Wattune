@@ -9,15 +9,16 @@ struct WattuneApp: App {
 struct LoggerView: View {
     @ObservedObject var logger: PhoneLogger
     @State private var label = "Phone drive"
+    @State private var stressRate: UInt32 = 200
     var body: some View {
         NavigationStack {
             List {
                 Section {
-                    Label(logger.simulated ? "Wireless prototype · simulation" : "Wireless car logger · RPM and speed", systemImage: logger.simulated ? "testtube.2" : "car")
+                    Label(logger.simulated ? "Wireless prototype · simulation" : "Wireless car logger · all supported channels", systemImage: logger.simulated ? "testtube.2" : "car")
                         .foregroundStyle(.orange)
-                    Text("Jetta GLI · RPM and speed first").font(.headline)
+                    Text("Jetta GLI · 62 defined measurements").font(.headline)
                     Text(logger.message).font(.callout)
-                    Text("First car test: parked. Phone logging currently records RPM and speed; the desktop retains its other channels.")
+                    Text("Unavailable channels stay blank. Unverified values keep their warnings. First car test: parked.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Section("Adapter") {
@@ -26,6 +27,7 @@ struct LoggerView: View {
                         Button(device.name ?? "Wattune adapter") { logger.connect(device) }.disabled(logger.recording)
                     }
                     Text(logger.connectionStatus)
+                    Text(logger.identityStatus).font(.caption)
                 }
                 Section("Recording") {
                     TextField("Recording name", text: $label).disabled(logger.recording)
@@ -35,16 +37,58 @@ struct LoggerView: View {
                         Text("Use interrupted save if the adapter cannot reconnect. Buffered readings may be missing.")
                             .font(.caption).foregroundStyle(.secondary)
                     } else {
-                        Button(logger.simulated ? "Start simulation recording" : "Start car recording") { logger.start(label: label) }.disabled(!logger.ready)
+                        Button("Record all supported car measurements") { logger.start(label: label) }.disabled(!logger.ready)
                     }
                     LabeledContent("Saved samples", value: "\(logger.samples)")
                     LabeledContent("Missing samples", value: "\(logger.missing)")
                 }
-                Section(logger.simulated ? "Last received · simulated values" : "Last received · car measurements") {
-                    LabeledContent("Engine speed", value: logger.rpm.map { String(format: "%.0f rpm", $0) } ?? "—")
-                    LabeledContent("Vehicle speed", value: logger.speed.map { String(format: "%.0f km/h", $0) } ?? "—")
-                    if let date = logger.lastReading { Text("Received \(date, style: .relative) ago").font(.caption) }
-                    Text("These are last received values, not proof of a live connection.").font(.caption).foregroundStyle(.secondary)
+                Section("Recording throughput") {
+                    LabeledContent("Received readings / second", value: String(format: "%.1f", logger.receivedRate))
+                    LabeledContent("Acquired readings / second", value: String(format: "%.1f", logger.acquiredRate))
+                    LabeledContent("Recording size", value: String(format: "%.1f / 64 MB", logger.storageMB))
+                    Text("Save and start a new recording before 64 MB. Higher rates fill a recording faster.").font(.caption).foregroundStyle(.secondary)
+                    LabeledContent("Adapter buffer", value: "\(logger.buffered) / 2048")
+                    LabeledContent("Read failures (up to 255)", value: "\(logger.readErrors)")
+                    LabeledContent("Longest receipt pause", value: String(format: "%.2f s", logger.maxReceiptGap))
+                    LabeledContent("Latest save time", value: String(format: "%.1f ms", logger.saveLatencyMs))
+                    if logger.throttled { Text("Collection slowed while the phone catches up.").foregroundStyle(.orange) }
+                    Text("Rates count individual readings across all channels. Each channel shows its own update interval.").font(.caption).foregroundStyle(.secondary)
+                }
+                if !logger.recording {
+                    Section("Simulated throughput test") {
+                        Picker("Combined readings / second", selection: $stressRate) {
+                            Text("200 / second").tag(UInt32(200))
+                            Text("400 / second").tag(UInt32(400))
+                        }
+                        Button("Test Bluetooth throughput") { logger.start(label: "SIMULATION throughput", stressRate: stressRate) }.disabled(!logger.ready)
+                        Text("Sends all 62 channels with simulated values. This test makes no phone-initiated car requests. Test with the screen locked, then export the recording for analysis.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                Section("Measurements · \(logger.readings.count) / 62 received") {
+                    ForEach(MeasurementDefinition.all) { definition in
+                        DisclosureGroup {
+                            Text(definition.note).font(.caption)
+                            Text("Definition: \(definition.quality)").font(.caption).foregroundStyle(.secondary)
+                            if let reading = logger.readings[definition.id] {
+                                Text(String(format: "Reading age: %.2f s", logger.age(of: reading))).font(.caption)
+                                if let interval = reading.interval { Text(String(format: "Latest acquisition interval: %.3f s", interval)).font(.caption) }
+                            }
+                        } label: {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(definition.label).font(.subheadline)
+                                if let reading = logger.readings[definition.id] {
+                                    Text(String(format: "%.3g %@", reading.value, definition.unit)).font(.headline)
+                                    if logger.age(of: reading) > max(2, definition.period * 3) {
+                                        Text("Stale reading").font(.caption).foregroundStyle(.orange)
+                                    }
+                                } else { Text("Not received").font(.caption).foregroundStyle(.secondary) }
+                                if ["unverified", "unmapped", "sensor-status-unverified"].contains(definition.quality) {
+                                    Text("Unverified interpretation — expand for details").font(.caption).foregroundStyle(.orange)
+                                }
+                            }
+                        }
+                    }
                 }
                 Section("Saved on this iPhone") {
                     if logger.files.isEmpty { Text("Saved recordings will appear here.") }

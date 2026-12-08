@@ -4,12 +4,12 @@ enum WireError: LocalizedError {
     case invalid(String)
     var errorDescription: String? { if case let .invalid(message) = self { return message }; return nil }
 }
-
 struct BLEPacket {
     static let service = "7bc01000-96ce-4cce-a5a0-8d567b11e001"
     static let data = "7bc01001-96ce-4cce-a5a0-8d567b11e001"
     static let control = "7bc01002-96ce-4cce-a5a0-8d567b11e001"
     let bytes: Data
+    let version: UInt8
     let kind: UInt8
     let flags: UInt8
     let stream: UInt32
@@ -18,41 +18,58 @@ struct BLEPacket {
     let pid: UInt8
     var demo: Bool { flags & 1 != 0 }
     var active: Bool { flags & 2 != 0 }
+    var throttled: Bool { flags & 4 != 0 }
+    var identity: UInt8 { version == 2 && kind == 2 ? bytes[16] : 0 }
+    var buffered: Int { version == 2 && kind == 2 ? Int(bytes[17]) | Int(bytes[18]) << 8 : 0 }
+    var readErrors: Int { version == 2 && kind == 2 ? Int(bytes[19]) : 0 }
+    var definition: MeasurementDefinition? {
+        guard kind == 1 else { return nil }
+        let id: UInt8 = version == 1 ? (pid == 12 ? 1 : 2) : pid
+        return MeasurementDefinition.byID[id]
+    }
     var value: Double {
-        let b = Array(bytes)
-        return pid == 0x0C ? Double(UInt16(b[18]) << 8 | UInt16(b[19])) / 4 : Double(b[18])
+        guard let definition = definition else { return 0 }
+        let offset = version == 1 ? 18 : 16
+        return definition.decode(Array(bytes[offset..<(offset + definition.width)]))
     }
     init(_ data: Data) throws {
         let b = Array(data)
-        guard b.count == 20, b[0] == 0x57, b[1] == 1, [1, 2].contains(b[2]), b[3] & 0xFC == 0 else {
+        guard b.count == 20, b[0] == 0x57, [1,2].contains(b[1]), b[3] & (b[1] == 1 ? 0xFC : 0xF8) == 0 else {
             throw WireError.invalid("Unsupported Bluetooth packet.")
         }
-        func u32(_ offset: Int) -> UInt32 {
-            (0..<4).reduce(UInt32(0)) { $0 | UInt32(b[offset + $1]) << (8 * $1) }
-        }
+        func u32(_ offset: Int) -> UInt32 { (0..<4).reduce(UInt32(0)) { $0 | UInt32(b[offset + $1]) << (8 * $1) } }
         guard u32(4) != 0, u32(12) <= 86_400_000 else { throw WireError.invalid("Invalid stream or duration.") }
-        if b[2] == 1 {
-            guard u32(8) > 0, b[3] & 2 == 0,
-                  (b[16] == 0x0C && b[17] == 2) || (b[16] == 0x0D && b[17] == 1 && b[19] == 0) else {
-                throw WireError.invalid("Unsupported measurement.")
-            }
-        } else if b[16...19].contains(where: { $0 != 0 }) {
-            throw WireError.invalid("Invalid adapter status.")
+        let sample = b[1] == 1 ? b[2] == 1 : b[2] != 0
+        if b[1] == 1 {
+            guard [1,2].contains(b[2]) else { throw WireError.invalid("Unknown packet kind.") }
+            if sample {
+                guard u32(8) > 0, b[3] & 2 == 0,
+                      (b[16] == 12 && b[17] == 2) || (b[16] == 13 && b[17] == 1 && b[19] == 0) else { throw WireError.invalid("Unsupported legacy measurement.") }
+            } else if b[16...19].contains(where: { $0 != 0 }) { throw WireError.invalid("Invalid legacy status.") }
+        } else if sample {
+            guard u32(8) > 0, b[3] & 6 == 0, let definition = MeasurementDefinition.byID[b[2]],
+                  b[(16 + definition.width)..<20].allSatisfy({ $0 == 0 }),
+                  definition.decode(Array(b[16..<(16 + definition.width)])).isFinite else { throw WireError.invalid("Unsupported measurement or value.") }
+        } else {
+            guard b[16] <= 4, (Int(b[17]) | (Int(b[18]) << 8)) <= 2048 else { throw WireError.invalid("Invalid adapter health status.") }
         }
-        bytes = data; kind = b[2]; flags = b[3]; stream = u32(4)
-        sequence = u32(8); tick = u32(12); pid = b[16]
+        bytes = data; version = b[1]; kind = sample ? 1 : 2; flags = b[3]
+        stream = u32(4); sequence = u32(8); tick = u32(12); pid = b[1] == 1 ? b[16] : b[2]
     }
-    static func command(_ op: UInt8, stream: UInt32, sequence: UInt32 = 0) -> Data {
-        var bytes: [UInt8] = [1, op]
-        for value in [stream, sequence] {
-            bytes += (0..<4).map { UInt8(truncatingIfNeeded: value >> ($0 * 8)) }
-        }
+    static func command(_ op: UInt8, stream: UInt32, sequence: UInt32 = 0, version: UInt8 = 2) -> Data {
+        var bytes: [UInt8] = [version, op]
+        for value in [stream, sequence] { bytes += (0..<4).map { UInt8(truncatingIfNeeded: value >> ($0 * 8)) } }
         return Data(bytes)
     }
 }
 
 extension Data {
-    var hex: String { map { String(format: "%02x", $0) }.joined() }
+    var hex: String {
+        let digits = Array("0123456789abcdef".utf8)
+        var result = [UInt8](); result.reserveCapacity(count * 2)
+        for byte in self { result.append(digits[Int(byte >> 4)]); result.append(digits[Int(byte & 15)]) }
+        return String(decoding: result, as: UTF8.self)
+    }
     init?(hex: String) {
         guard hex.count == 40 else { return nil }
         var bytes = [UInt8](); var index = hex.startIndex
@@ -63,4 +80,92 @@ extension Data {
         }
         self.init(bytes)
     }
+}
+
+
+// Frozen v2 catalog; IDs must not be renumbered when adding channels.
+struct MeasurementDefinition: Identifiable {
+    let id: UInt8
+    let key: String
+    let label: String
+    let unit: String
+    let width: Int
+    let factor: Double
+    let offset: Double
+    let format: String
+    let period: Double
+    let quality: String
+    let note: String
+    func decode(_ raw: [UInt8]) -> Double {
+        let bits = raw.reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
+        if format == "float" { return Double(Float(bitPattern: bits)) }
+        if format == "faults" { return Double(raw[0] & 127) }
+        let value = format == "int" ? Double(Int16(bitPattern: UInt16(truncatingIfNeeded: bits))) : Double(bits)
+        return value * factor + offset
+    }
+    static let all: [MeasurementDefinition] = [
+        .init(id: 1, key: "rpm", label: "Engine speed", unit: "rpm", width: 2, factor: 0.25, offset: 0.0, format: "uint", period: 0.05, quality: "standard-defined", note: "Standard OBD definition; sensor accuracy is not independently verified."),
+        .init(id: 2, key: "speed", label: "Vehicle speed", unit: "km/h", width: 1, factor: 1.0, offset: 0.0, format: "uint", period: 0.05, quality: "standard-defined", note: "Standard OBD definition; sensor accuracy is not independently verified."),
+        .init(id: 3, key: "load", label: "Engine load", unit: "%", width: 1, factor: 0.39215686274509803, offset: 0.0, format: "uint", period: 1.0, quality: "standard-defined", note: "Standard OBD definition; sensor accuracy is not independently verified."),
+        .init(id: 4, key: "throttle", label: "Absolute throttle", unit: "%", width: 1, factor: 0.39215686274509803, offset: 0.0, format: "uint", period: 1.0, quality: "standard-defined", note: "Standard OBD definition; sensor accuracy is not independently verified."),
+        .init(id: 5, key: "map", label: "Manifold absolute pressure", unit: "kPa", width: 1, factor: 1.0, offset: 0.0, format: "uint", period: 1.0, quality: "standard-defined", note: "Standard OBD definition; sensor accuracy is not independently verified."),
+        .init(id: 6, key: "coolant", label: "Coolant temperature", unit: "C", width: 1, factor: 1.0, offset: -40.0, format: "uint", period: 2.0, quality: "standard-defined", note: "Standard OBD definition; sensor accuracy is not independently verified."),
+        .init(id: 7, key: "intake", label: "Intake air temperature", unit: "C", width: 1, factor: 1.0, offset: -40.0, format: "uint", period: 2.0, quality: "standard-defined", note: "Standard OBD definition; sensor accuracy is not independently verified."),
+        .init(id: 8, key: "voltage", label: "ECU supply voltage", unit: "V", width: 2, factor: 0.001, offset: 0.0, format: "uint", period: 2.0, quality: "standard-defined", note: "Standard OBD definition; sensor accuracy is not independently verified."),
+        .init(id: 9, key: "ambient", label: "Ambient air temperature", unit: "C", width: 1, factor: 1.0, offset: -40.0, format: "uint", period: 5.0, quality: "standard-defined", note: "Standard OBD definition; sensor accuracy is not independently verified."),
+        .init(id: 10, key: "baro", label: "Barometric pressure", unit: "kPa", width: 1, factor: 1.0, offset: 0.0, format: "uint", period: 5.0, quality: "standard-defined", note: "Standard OBD definition; sensor accuracy is not independently verified."),
+        .init(id: 11, key: "fuel", label: "Fuel level", unit: "%", width: 1, factor: 0.39215686274509803, offset: 0.0, format: "uint", period: 5.0, quality: "standard-defined", note: "Standard OBD definition; sensor accuracy is not independently verified."),
+        .init(id: 12, key: "short_trim", label: "Short-term fuel trim", unit: "%", width: 1, factor: 0.78125, offset: -100.0, format: "uint", period: 2.0, quality: "standard-defined", note: "Standard OBD definition; sensor accuracy is not independently verified."),
+        .init(id: 13, key: "long_trim", label: "Long-term fuel trim", unit: "%", width: 1, factor: 0.78125, offset: -100.0, format: "uint", period: 5.0, quality: "standard-defined", note: "Standard OBD definition; sensor accuracy is not independently verified."),
+        .init(id: 14, key: "timing", label: "Ignition timing advance", unit: "degrees", width: 1, factor: 0.5, offset: -64.0, format: "uint", period: 2.0, quality: "standard-defined", note: "Standard OBD definition; sensor accuracy is not independently verified."),
+        .init(id: 15, key: "oil", label: "Engine oil temperature", unit: "C", width: 1, factor: 1.0, offset: -40.0, format: "uint", period: 5.0, quality: "standard-defined", note: "Standard OBD definition; sensor accuracy is not independently verified."),
+        .init(id: 16, key: "faults", label: "Emissions fault status", unit: "count", width: 4, factor: 1.0, offset: 0.0, format: "faults", period: 10.0, quality: "standard-defined", note: "Standard OBD definition; sensor accuracy is not independently verified."),
+        .init(id: 17, key: "throttle_command", label: "Commanded throttle actuator", unit: "%", width: 1, factor: 0.39215686274509803, offset: 0.0, format: "uint", period: 1.0, quality: "command", note: "Commanded throttle actuator. Normalization may differ from the absolute-throttle sensor PID."),
+        .init(id: 18, key: "throttle_relative", label: "Relative throttle position", unit: "%", width: 1, factor: 0.39215686274509803, offset: 0.0, format: "uint", period: 1.0, quality: "standard-defined", note: "Standard OBD definition; sensor accuracy is not independently verified."),
+        .init(id: 19, key: "absolute_load", label: "Absolute engine load", unit: "%", width: 2, factor: 0.39215686274509803, offset: 0.0, format: "uint", period: 1.0, quality: "calculated", note: "Standard absolute engine load, which can exceed 100%; not the ECU's cylinder-filling measurement."),
+        .init(id: 20, key: "catalyst_temperature", label: "Catalyst temperature bank 1 sensor 1", unit: "C", width: 2, factor: 0.1, offset: -40.0, format: "uint", period: 3.0, quality: "sensor-status-unverified", note: "ECU catalyst temperature; measured versus modelled source unverified. Not a confirmed pre-turbine exhaust temperature."),
+        .init(id: 21, key: "torque_percent", label: "Standard ECU torque percentage", unit: "%", width: 1, factor: 1.0, offset: -125.0, format: "uint", period: 2.0, quality: "modelled", note: "Standard ECU torque percentage relative to reference torque; not measured wheel torque."),
+        .init(id: 22, key: "torque_reference", label: "Engine reference torque", unit: "Nm", width: 2, factor: 1.0, offset: 0.0, format: "uint", period: 10.0, quality: "reference", note: "Fixed ECU reference for the standard torque percentage, not live output or a verified tuned torque limit."),
+        .init(id: 23, key: "vw_engine_speed", label: "Engine speed (VW)", unit: "rpm", width: 2, factor: 0.25, offset: 0.0, format: "uint", period: 0.1, quality: "community-defined", note: "ECU response decoded using community definitions; physical accuracy is not independently verified."),
+        .init(id: 24, key: "vw_pedal", label: "Accelerator pedal", unit: "%", width: 2, factor: 0.09765625, offset: 0.0, format: "uint", period: 0.1, quality: "community-defined", note: "ECU response decoded using community definitions; physical accuracy is not independently verified."),
+        .init(id: 25, key: "vw_throttle", label: "Throttle position (VW)", unit: "%", width: 2, factor: 0.1, offset: 0.0, format: "int", period: 0.1, quality: "community-defined", note: "VW throttle reference. Its normalization can differ from generic absolute/relative throttle; do not subtract unlike scales."),
+        .init(id: 26, key: "vw_injection_time", label: "Direct injection pulse width", unit: "ms", width: 2, factor: 0.004, offset: 0.0, format: "uint", period: 0.1, quality: "community-defined", note: "Direct-injection pulse width; not necessarily total duration of all injections in a cycle or injector duty cycle."),
+        .init(id: 27, key: "vw_lpfp_duty", label: "Low-pressure pump duty command", unit: "%", width: 2, factor: 0.01, offset: 0.0, format: "uint", period: 1.0, quality: "command", note: "ECU pump duty command; does not prove delivered pressure or flow."),
+        .init(id: 28, key: "vw_hpfp_volume", label: "High-pressure pump effective volume", unit: "%", width: 2, factor: 0.01, offset: 0.0, format: "uint", period: 1.0, quality: "community-defined", note: "ECU effective pump volume metric; not a measured fuel flow or simple pump duty cycle."),
+        .init(id: 29, key: "vw_ignition_average", label: "Average ignition timing (VW)", unit: "degrees", width: 2, factor: 0.01, offset: 0.0, format: "int", period: 0.1, quality: "community-defined", note: "ECU response decoded using community definitions; physical accuracy is not independently verified."),
+        .init(id: 30, key: "vw_gear_code", label: "Gear state (unmapped code)", unit: "code", width: 2, factor: 1.0, offset: 0.0, format: "uint", period: 1.0, quality: "unmapped", note: "Raw gear code only. Sources disagree between raw and raw+1; no gear number is inferred."),
+        .init(id: 31, key: "vw_boost_actual", label: "Charge pressure actual", unit: "kPa abs", width: 2, factor: 0.1, offset: 0.0, format: "uint", period: 0.1, quality: "community-defined", note: "ECU response decoded using community definitions; physical accuracy is not independently verified."),
+        .init(id: 32, key: "vw_boost_target", label: "Charge pressure target", unit: "kPa abs", width: 2, factor: 0.1, offset: 0.0, format: "uint", period: 0.1, quality: "community-defined", note: "ECU response decoded using community definitions; physical accuracy is not independently verified."),
+        .init(id: 33, key: "vw_manifold_actual", label: "Manifold pressure actual", unit: "kPa abs", width: 2, factor: 0.1, offset: 0.0, format: "uint", period: 0.1, quality: "community-defined", note: "ECU response decoded using community definitions; physical accuracy is not independently verified."),
+        .init(id: 34, key: "vw_manifold_target", label: "Manifold pressure target", unit: "kPa abs", width: 2, factor: 0.1, offset: 0.0, format: "uint", period: 1.0, quality: "community-defined", note: "ECU response decoded using community definitions; physical accuracy is not independently verified."),
+        .init(id: 35, key: "vw_knock_1", label: "Knock correction · cylinder 1", unit: "degrees", width: 2, factor: 0.01, offset: 0.0, format: "int", period: 0.1, quality: "community-defined", note: "ECU response decoded using community definitions; physical accuracy is not independently verified."),
+        .init(id: 36, key: "vw_knock_2", label: "Knock correction · cylinder 2", unit: "degrees", width: 2, factor: 0.01, offset: 0.0, format: "int", period: 0.1, quality: "community-defined", note: "ECU response decoded using community definitions; physical accuracy is not independently verified."),
+        .init(id: 37, key: "vw_knock_3", label: "Knock correction · cylinder 3", unit: "degrees", width: 2, factor: 0.01, offset: 0.0, format: "int", period: 0.1, quality: "community-defined", note: "ECU response decoded using community definitions; physical accuracy is not independently verified."),
+        .init(id: 38, key: "vw_knock_4", label: "Knock correction · cylinder 4", unit: "degrees", width: 2, factor: 0.01, offset: 0.0, format: "int", period: 0.1, quality: "community-defined", note: "ECU response decoded using community definitions; physical accuracy is not independently verified."),
+        .init(id: 39, key: "vw_lambda_actual", label: "Lambda actual", unit: "lambda", width: 2, factor: 0.0009765625, offset: 0.0, format: "uint", period: 0.1, quality: "community-defined", note: "ECU response decoded using community definitions; physical accuracy is not independently verified."),
+        .init(id: 40, key: "vw_lambda_target", label: "Lambda target", unit: "lambda", width: 2, factor: 3.0517578125e-05, offset: 0.0, format: "uint", period: 0.1, quality: "community-defined", note: "ECU response decoded using community definitions; physical accuracy is not independently verified."),
+        .init(id: 41, key: "vw_rail_actual", label: "High-pressure fuel rail actual", unit: "bar", width: 2, factor: 0.1, offset: 0.0, format: "uint", period: 0.1, quality: "community-defined", note: "ECU response decoded using community definitions; physical accuracy is not independently verified."),
+        .init(id: 42, key: "vw_rail_target", label: "High-pressure fuel rail target", unit: "bar", width: 2, factor: 0.1, offset: 0.0, format: "uint", period: 0.1, quality: "community-defined", note: "ECU response decoded using community definitions; physical accuracy is not independently verified."),
+        .init(id: 43, key: "vw_low_fuel_actual", label: "Low-pressure fuel actual", unit: "bar", width: 2, factor: 0.001, offset: 0.0, format: "uint", period: 2.0, quality: "unverified", note: "Not verified as measured pressure. Repeated 6.666 bar at engine-off and idle; do not use it to assess fuel supply."),
+        .init(id: 44, key: "vw_low_fuel_target", label: "Low-pressure fuel target", unit: "bar", width: 2, factor: 0.001, offset: 0.0, format: "uint", period: 2.0, quality: "command", note: "ECU pressure target; the actual low-side sensor reading is not verified."),
+        .init(id: 45, key: "vw_wastegate_actual", label: "Wastegate actual", unit: "%", width: 2, factor: -0.01, offset: 100.0, format: "uint", period: 1.0, quality: "unverified", note: "Reference scale: 100 - raw/100. Open/closed direction and end stops have not been independently confirmed."),
+        .init(id: 46, key: "vw_wastegate_target", label: "Wastegate target", unit: "%", width: 2, factor: -0.01, offset: 100.0, format: "uint", period: 1.0, quality: "unverified", note: "Reference scale: 100 - raw/100. Target is a command; end-stop direction is unverified."),
+        .init(id: 47, key: "vw_torque_actual", label: "ECU-reported torque", unit: "Nm", width: 2, factor: 0.1, offset: 0.0, format: "int", period: 1.0, quality: "modelled", note: "ECU-reported torque, not measured output. Its torque reference point is unverified."),
+        .init(id: 48, key: "vw_torque_target", label: "Requested torque", unit: "Nm", width: 2, factor: 0.1, offset: 0.0, format: "int", period: 1.0, quality: "unverified", note: "Torque request definition/reference point unverified. Do not infer intervention from its difference to reported torque."),
+        .init(id: 49, key: "vw_oil_temperature", label: "Oil temperature", unit: "C", width: 2, factor: 0.1, offset: -273.14, format: "uint", period: 5.0, quality: "community-defined", note: "ECU response decoded using community definitions; physical accuracy is not independently verified."),
+        .init(id: 50, key: "vw_misfires_total", label: "ECU misfire counter", unit: "count", width: 2, factor: 1.0, offset: 0.0, format: "uint", period: 3.0, quality: "unverified", note: "Aggregate ECU counter. Counting/reset window and monitor availability are unverified; zero does not establish no misfires."),
+        .init(id: 51, key: "vw_cam_intake", label: "Intake cam position", unit: "degrees", width: 2, factor: -0.1, offset: 30.0, format: "int", period: 2.0, quality: "community-defined", note: "ECU response decoded using community definitions; physical accuracy is not independently verified."),
+        .init(id: 52, key: "vw_cam_exhaust", label: "Exhaust cam position", unit: "degrees", width: 2, factor: 0.1, offset: -24.0, format: "int", period: 2.0, quality: "community-defined", note: "ECU response decoded using community definitions; physical accuracy is not independently verified."),
+        .init(id: 53, key: "vw_airflow", label: "Air mass flow", unit: "kg/h", width: 2, factor: 1.0, offset: 0.0, format: "uint", period: 1.0, quality: "community-defined", note: "ECU response decoded using community definitions; physical accuracy is not independently verified."),
+        .init(id: 54, key: "m6_misfires_1", label: "Cylinder 1 · last/current cycle", unit: "count", width: 2, factor: 1.0, offset: 0.0, format: "uint", period: 10.0, quality: "test-result", note: "Misfire test result for last/current driving cycle. ECU refresh/reset behavior is unverified; not a live event counter. Bluetooth retains the count; monitor minimum/maximum fields are not transmitted."),
+        .init(id: 55, key: "m6_misfire_average_1", label: "Cylinder 1 · historical average", unit: "count", width: 2, factor: 1.0, offset: 0.0, format: "uint", period: 10.0, quality: "test-result", note: "Historical average over recent driving cycles (standard definition: last ten). Not newly detected misfires. Bluetooth retains the count; monitor minimum/maximum fields are not transmitted."),
+        .init(id: 56, key: "m6_misfires_2", label: "Cylinder 2 · last/current cycle", unit: "count", width: 2, factor: 1.0, offset: 0.0, format: "uint", period: 10.0, quality: "test-result", note: "Misfire test result for last/current driving cycle. ECU refresh/reset behavior is unverified; not a live event counter. Bluetooth retains the count; monitor minimum/maximum fields are not transmitted."),
+        .init(id: 57, key: "m6_misfire_average_2", label: "Cylinder 2 · historical average", unit: "count", width: 2, factor: 1.0, offset: 0.0, format: "uint", period: 10.0, quality: "test-result", note: "Historical average over recent driving cycles (standard definition: last ten). Not newly detected misfires. Bluetooth retains the count; monitor minimum/maximum fields are not transmitted."),
+        .init(id: 58, key: "m6_misfires_3", label: "Cylinder 3 · last/current cycle", unit: "count", width: 2, factor: 1.0, offset: 0.0, format: "uint", period: 10.0, quality: "test-result", note: "Misfire test result for last/current driving cycle. ECU refresh/reset behavior is unverified; not a live event counter. Bluetooth retains the count; monitor minimum/maximum fields are not transmitted."),
+        .init(id: 59, key: "m6_misfire_average_3", label: "Cylinder 3 · historical average", unit: "count", width: 2, factor: 1.0, offset: 0.0, format: "uint", period: 10.0, quality: "test-result", note: "Historical average over recent driving cycles (standard definition: last ten). Not newly detected misfires. Bluetooth retains the count; monitor minimum/maximum fields are not transmitted."),
+        .init(id: 60, key: "m6_misfires_4", label: "Cylinder 4 · last/current cycle", unit: "count", width: 2, factor: 1.0, offset: 0.0, format: "uint", period: 10.0, quality: "test-result", note: "Misfire test result for last/current driving cycle. ECU refresh/reset behavior is unverified; not a live event counter. Bluetooth retains the count; monitor minimum/maximum fields are not transmitted."),
+        .init(id: 61, key: "m6_misfire_average_4", label: "Cylinder 4 · historical average", unit: "count", width: 2, factor: 1.0, offset: 0.0, format: "uint", period: 10.0, quality: "test-result", note: "Historical average over recent driving cycles (standard definition: last ten). Not newly detected misfires. Bluetooth retains the count; monitor minimum/maximum fields are not transmitted."),
+        .init(id: 62, key: "air_charge", label: "Estimated air mass per cylinder event", unit: "mg/event", width: 4, factor: 1.0, offset: 0.0, format: "float", period: 1.0, quality: "estimated", note: "Calculated from airflow and RPM for four cylinders/four strokes; not ECU cylinder filling."),
+    ]
+    static let byID = Dictionary(uniqueKeysWithValues: all.map { ($0.id, $0) })
 }

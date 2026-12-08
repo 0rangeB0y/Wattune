@@ -1,3 +1,45 @@
+Wattune BLE v2 — 62-channel logging
+
+UUIDs and journal schema are unchanged. Each packet remains exactly 20 bytes.
+Header integers are little-endian; raw measurement bytes are big-endian.
+Offsets: 0 magic 57; 1 version 02; 2 channel ID (1..62) or 0 for status;
+3 flags; 4..7 nonzero stream; 8..11 produced sequence; 12..15 stream tick ms;
+16..19 payload. IDs, widths and scales are frozen in measurements.json.
+Unused raw payload bytes are zero. All values must decode to finite numbers.
+Channel 62 contains an IEEE754 float32, big-endian, explicitly estimated.
+Mode 06 channels carry the validated 16-bit result count, not the whole test
+record; min/max fields are not transported. Fault-status raw bytes preserve
+MIL and count information. Sample sequences increment across every channel.
+Flags: bit0 simulation; bit1 active and bit2 backpressure only on status.
+Status payload: identity state byte, buffer depth uint16LE, failed-read count
+saturated at 255. Identity: 0 unchecked,1 checking,2 software matched,
+3 mismatch,4 unavailable. It does not establish VIN or sensor accuracy.
+Golden RPM: 570201017856341201000000640000000fa00000
+(stream 12345678, sequence1, tick100ms, RPM1000, simulated).
+
+Control: 10 bytes, version02, operation, stream uint32LE, argument uint32LE.
+1 START: argument0; real collection (simulated ECU in the bench build).
+2 STOP: matching stream; stop producing but retain buffered readings.
+3 RESUME: status plus replay of current buffer; never reassign old data.
+4 ACK: cumulative through argument sequence, matching stream, no later than
+   the highest transmitted sample. Unknown/old ACKs do not clear the buffer.
+5 DISCARD: matching stream, argument0, after explicit interrupted save.
+6 STRESS: new stream with argument200 or400 combined readings/second;
+   produces only simulated samples and disables phone ECU acquisition.
+START/STRESS require inactive, empty buffer. Malformed commands are ignored.
+The production image accepts only v2 controls; update the phone app first.
+
+Eight notifications may be unacknowledged. The phone flushes durable batches
+before cumulative ACK. Replay is deduplicated against the last4096 samples;
+the adapter buffer is2048. Gaps indicate lost readings, never filled values.
+Status is sent before data on START/RESUME and periodically. STOP completion
+requires stopped status and the last produced sequence persisted. Empty
+sessions can close but are not importable as drives. Mixed wire versions,
+stream IDs and simulation flags within one journal are rejected.
+Old v1 files remain supported by the phone parser and Windows importer.
+
+Legacy v1 documentation (historical firmware, not current control semantics):
+
 Wattune BLE v1 — prototype contract
 
 Service: 7bc01000-96ce-4cce-a5a0-8d567b11e001
