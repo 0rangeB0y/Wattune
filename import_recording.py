@@ -190,6 +190,8 @@ def publish(parsed, directory):
                         "ecu_software_matched": parsed["software_matched"] and not parsed["demo"],
                         "profile_note": "VIN not verified by phone. VW reads require matching ECU software fingerprint; simulation never proves identity.",
                         "mobile": {"session_id": parsed["header"]["id"], "sha256": parsed["sha256"],
+                                   "drive_id": parsed['header'].get('drive_id'), "segment_index": parsed['header'].get('segment_index'),
+                                   "campaign": parsed['header'].get('campaign'),
                                    "stream_id": parsed["stream"], "simulated": parsed["demo"],
                                    "missing_samples": parsed["missing"], "duplicate_packets": parsed["duplicates"],
                                    "complete": parsed["complete"], "wire_version": parsed["wire_version"], "channels": sorted({e["channel"] for e in events})}}}

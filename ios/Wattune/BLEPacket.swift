@@ -1,5 +1,28 @@
 import Foundation
 
+// File capacity is independent of the adapter's 2048-reading transport buffer.
+// One MiB is reserved for STOP latency, buffered readings and the durable footer.
+struct RollingRecordingPolicy {
+    static let capacity: UInt64 = 64 * 1024 * 1024
+    static let stopAt: UInt64 = capacity - 1024 * 1024
+    private var stoppedSince: UInt32?
+    private var previousSpeedTick: UInt32?
+    mutating func observeSpeed(_ speed: Double, tick: UInt32) {
+        if let previous = previousSpeedTick, tick <= previous { return }
+        if let previous = previousSpeedTick, tick - previous > 1000 { stoppedSince = nil }
+        previousSpeedTick = tick
+        if speed == 0 { if stoppedSince == nil { stoppedSince = tick } }
+        else { stoppedSince = nil }
+    }
+    func shouldRoll(bytes: UInt64, tick: UInt32) -> Bool {
+        if bytes >= Self.stopAt { return true }
+        guard bytes >= Self.capacity / 10, let start = stoppedSince,
+              let recent = previousSpeedTick, tick >= recent, tick - recent <= 1000,
+              recent >= start else { return false }
+        return recent - start >= 3000
+    }
+}
+
 // Bluetooth subscription alone is not evidence that the adapter is responding.
 struct AdapterProgress {
     enum Problem: Equatable { case noStatus, statusLost, startUnconfirmed, stopUnconfirmed }

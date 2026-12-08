@@ -11,3 +11,5 @@ ios/GoogleDrive.local.xcconfig
 drive-sync.json
 drive-sync-state.json
 drive-sync-status.json
+analysis-state/
+work/

@@ -49,16 +49,19 @@ uint32_t lastStatus=0, lastContact=0, sentSequence=0;
 bool active=false, statusPending=false, streamSimulation=false;
 uint32_t highestSent=0, lastProgress=0;
 uint16_t simulationRate=200;
+bool phoneStorageWarning=false;
+uint32_t phoneStorageAt=0;
 
 void updateStatusLED(uint32_t now) {
     // Update only on color transitions; blinking never delays CAN/BLE service.
     // Bonding is persistent. The indicator describes the current secure link,
     // not whether a pairing key is stored or whether the ECU has been verified.
-    const uint8_t color=connected && authenticated?2:(now%2000<700?1:0);
+    const bool yellow=active && phoneStorageWarning && uint32_t(now-phoneStorageAt)<15000;
+    const uint8_t color=connected && authenticated?(yellow?3:2):(now%2000<700?1:0);
     static uint8_t previous=255;
     if(color==previous)return;
     previous=color;
-    neopixelWrite(2,0,color==2?12:0,color==1?12:0);
+    neopixelWrite(2,color==3?12:0,(color==2 || color==3)?12:0,color==1?12:0);
 }
 
 #if WATTUNE_BENCH
@@ -292,7 +295,7 @@ void loop() {
         const uint32_t requested=get32(command.bytes+2), ack=get32(command.bytes+6);
         if ((op==1 && ack==0 || op==6 && (ack==200 || ack==400)) && requested!=0) {
             if (!active && !samples.front()) {
-                stream=requested; sequence=0; epoch=now; samples.clear();
+                stream=requested; sequence=0; epoch=now; samples.clear(); phoneStorageWarning=false;
                 active=true; lastSample=now; sentSequence=highestSent=0; lastProgress=now;
                 streamSimulation=op==6; simulationRate=op==6?ack:200; collector.reset();
             }
@@ -302,6 +305,9 @@ void loop() {
             compactMode=ack;
         } else if (op==3) {
             statusPending=true; sentSequence=0; lastContact=now;
+        } else if (requested==stream && op==8 && ack<=100) {
+            // Phone file usage only. Never changes vehicle requests or limits.
+            phoneStorageWarning=ack>=90; phoneStorageAt=now;
         } else if (requested==stream && op==2) {
             active=false; statusPending=true; lastContact=now;
         } else if (requested==stream && op==5 && ack==0) {

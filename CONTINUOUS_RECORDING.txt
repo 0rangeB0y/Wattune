@@ -1,0 +1,72 @@
+Wattune 0.4.0 - continuous segments and baseline coverage
+
+The phone still requires an explicit Start while parked. Automatic segments are
+enabled by default; Stop or Save as interrupted cancels automatic continuation.
+Automatic recording on ignition/Bluetooth connection is not enabled.
+
+The existing journal limit is 64 MiB. At 10% usage, three seconds of fresh,
+consecutive zero-speed readings allows STOP, drain, durable save, upload queue,
+and START of the next stream. Stale zero speed never qualifies. At 63 MiB the
+phone stops even while moving, reserving 1 MiB for the bounded adapter buffer,
+command latency and footer. This is not gapless capture: no coverage is credited
+across segment boundaries. Start waits for the prior final ACK to finish.
+Disconnected or failed saves do not silently discard samples or force a restart.
+
+At 90% file usage the phone sends authenticated BLE control opcode 8 with the
+current stream and percentage 90 (zero clears). The firmware shows yellow while
+active and the notice is fresh; refresh every 5 seconds, expiry 15 seconds.
+Disconnected takes priority: slow blue. Connected normally: green. No driver
+action is required by yellow. Older firmware ignores opcode 8; recording still
+works. No CAN behavior changed. Yellow requires installing the new A0 firmware.
+
+All analysis runs in coverage_service.py on Windows, not in the app. Local speed
+checks only select a file boundary. Run Install Coverage Service.ps1 to add the
+hidden Python watcher at sign-in. It polls every 30 seconds while Drive sync is
+enabled. Keep the laptop awake and Drive for desktop running. Stop Drive Sync
+also disables this worker at its next configuration check.
+
+On first use of the updated phone app with Google Drive enabled, the app creates
+Wattune-coverage-v1.json through the existing drive.file permission. The worker
+updates that existing file in place, preserving its cloud identity. It never
+changes or deletes source recordings and needs no Google credentials. Do not
+manually create a replacement report file: the phone needs app-created access.
+The app fetches after connection/refresh, at most once per minute when an upload
+is not active; malformed reports retain the prior on-screen result. Drive and
+iOS scheduling mean this is eventually updated, not real-time server feedback.
+Uploads remain Wi-Fi-only. Collection does not depend on internet or a server.
+
+Coverage policy unitronic-baseline-v1 is a provisional collection plan:
+- 5 minutes fully warm idle
+- 20 minutes fully warm steady driving
+- 15 minutes stop-and-go operation
+- 30 minutes fully warm operation (may overlap the first categories)
+Oil/coolant >=80 C is a classification threshold, not proof of safe load.
+Stop-and-go requires repeated motion/stop transitions in complete 60-second
+windows. Cruising requires a full 10-second window with <=5 km/h variation and
+speed >=20 km/h. Missing/stale samples receive no credit. These conditions are
+heuristics, not verified terrain, traffic, gear or driver-intention detection.
+
+Only complete, loss-free, ECU-software-matched real recordings receive credit.
+Simulation, unmatched software, incomplete data, conflicts and overlapping
+streams are excluded. Copied identical files do not count twice. Historical
+phone logs without a campaign tag are assumed to belong to the current Unitronic
+baseline; change the campaign/profile implementation before stock/custom tuning.
+VIN is not verified. Do not combine other cars' logs in this folder.
+
+Cold starts, moderate acceleration, gear changes, questionable sensors and
+higher-load closed-course work remain human-review items. No automatic 'hard
+pull' quota, tune-ready verdict, diagnostic requests or calibration changes can
+arrive through the report. Counts alone cannot establish calibration safety.
+
+Validation and rollout:
+- Run Python: python -m unittest discover -s tests
+- On Mac: cd ios; swift test; then build/run the Xcode app on the iPhone.
+- Test rollover with the adapter unplugged from the car using simulation first.
+  At 400 readings/s, wait for the 63 MiB boundary; synthetic speed is nonzero.
+- Confirm a second segment starts, the first uploads, and the returned coverage
+  report excludes the simulation. Test manual Stop during rollover and reconnect.
+- Test zero-speed rollover parked, and screen-locked operation before a drive.
+- Install firmware only after confirming USB-only, unplugged from the car.
+
+Windows cannot build the iPhone app. A successful firmware build is not an
+on-device rollover/LED test. No ECU settings or firmware are changed by this work.

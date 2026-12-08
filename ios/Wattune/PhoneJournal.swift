@@ -17,7 +17,7 @@ final class PhoneJournal {
     private(set) var lastStatus: BLEPacket?
     private(set) var demo: Bool?
     private var wireVersion: UInt8?
-    private var bytesWritten: UInt64 = 0
+    private(set) var bytesWritten: UInt64 = 0
     var storageMB: Double { Double(bytesWritten) / (1024 * 1024) }
     var drained: Bool { lastStatus.map { !$0.active && $0.sequence == lastSequence } ?? false }
 
@@ -34,7 +34,7 @@ final class PhoneJournal {
         let active = directory.appendingPathComponent("Active.wattune")
         return FileManager.default.fileExists(atPath: active.path) ? try PhoneJournal(existing: active) : nil
     }
-    init(label: String, stream: UInt32) throws {
+    init(label: String, stream: UInt32, driveID: String = UUID().uuidString, segment: Int = 1) throws {
         try Self.prepareDirectory()
         self.stream = stream
         url = Self.directory.appendingPathComponent("Active.wattune")
@@ -47,6 +47,7 @@ final class PhoneJournal {
         try append(["type": "session", "schema": 1, "id": UUID().uuidString,
                     "created_utc": Self.timestamp(), "vehicle_profile": "jetta-gli",
                     "label": String((label.isEmpty ? "Phone drive" : label).prefix(80)), "stream_id": stream,
+                    "drive_id": driveID, "segment_index": segment, "campaign": "unitronic-baseline-v1",
                     "app_version": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown",
                     "ble_transport": "ordered-v4-bounded-controls"])
     }

@@ -33,6 +33,16 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
     @Published var identityStatus = "ECU software not checked"
     @Published var throttled = false
     @Published var displayTime = Date()
+    @Published var automaticSegments = true
+    @Published var segmentNumber = 1
+    @Published var rolloverPending = false
+    private var rollingPolicy = RollingRecordingPolicy()
+    private var driveID = UUID().uuidString
+    private var recordingLabel = "Phone drive"
+    private var recordingStressRate: UInt32?
+    private var restartAfterSave = false
+    private var lastStorageSignal = 0.0
+    private var lastStorageWarning = false
     private var adapterVersion: UInt8 = 2
     private var controlOutbox = ControlOutbox()
     private var commandStartedAt: Double?
@@ -128,6 +138,10 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
     }
     private func checkProgress() {
         let now = ProcessInfo.processInfo.systemUptime
+        if rolloverPending, journal == nil, ready, adapterStatusConfirmed, progress.fresh(at: now), !adapterActive, controlOutbox.pendingCount == 0, controlOutbox.inFlight == nil {
+            rolloverPending = false
+            start(label: recordingLabel, stressRate: recordingStressRate, continuing: true)
+        }
         if let began = commandStartedAt, now - began >= 5 {
             failConnection("A Bluetooth command stalled. The local recording is preserved. Reconnect the adapter to continue.")
             if let peripheral = peripheral { central.cancelPeripheralConnection(peripheral) }
@@ -229,12 +243,17 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
             central.connect(device, options: [CBConnectPeripheralOptionNotifyOnDisconnectionKey: true])
         }
     }
-    func start(label: String, stressRate: UInt32? = nil) {
+    func start(label: String, stressRate: UInt32? = nil, continuing: Bool = false) {
         guard adapterVersion == 2 else { message = "Update the adapter firmware before using the expanded logger."; return }
         guard ready, adapterStatusConfirmed, progress.fresh(at: ProcessInfo.processInfo.systemUptime), journal == nil, !adapterActive else { message = "Wait for a responding, idle adapter before starting."; return }
         do {
+            if !continuing { driveID = UUID().uuidString; segmentNumber = 1 }
+            else { segmentNumber += 1 }
+            recordingLabel = label; recordingStressRate = stressRate
+            restartAfterSave = false; rollingPolicy = RollingRecordingPolicy()
+            lastStorageSignal = 0; lastStorageWarning = false
             let stream = UInt32.random(in: 1...UInt32.max)
-            journal = try PhoneJournal(label: label, stream: stream)
+            journal = try PhoneJournal(label: label, stream: stream, driveID: driveID, segment: segmentNumber)
             recording = true; stopping = false; samples = 0; missing = 0
             stopTimedOut = false; progress.startAt = ProcessInfo.processInfo.systemUptime; progress.stopAt = nil
             latest = [:]; readings = [:]; lastTicks = [:]; pendingACK = 0; pendingPackets = 0
@@ -247,6 +266,10 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
         } catch { message = error.localizedDescription }
     }
     func stop() {
+        restartAfterSave = false; rolloverPending = false
+        requestStop()
+    }
+    private func requestStop() {
         guard let journal = journal else { return }
         stopping = true
         stopTimedOut = false; progress.stopAt = ProcessInfo.processInfo.systemUptime
@@ -258,6 +281,7 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
         }
     }
     func saveInterrupted() {
+        restartAfterSave = false; rolloverPending = false
         if transportReady, let journal = journal { send(2, stream: journal.stream) }
         finish(interrupted: true)
     }
@@ -284,6 +308,8 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
             }
             publishReadings()
             self.journal = nil; recording = false; stopping = false; refreshFiles()
+            rolloverPending = restartAfterSave && !interrupted && automaticSegments
+            restartAfterSave = false
             stopTimedOut = false; progress.finished()
             Task { @MainActor in DriveSync.shared.refresh() }
             message = journal.count == 0 ? "No measurements received. The empty session was saved; check the car connection and ignition before retrying." : (interrupted ? "Saved as interrupted. Missing data has not been filled in." : "Saved on your iPhone. Google Drive will upload it automatically when connected and enabled.")
@@ -402,6 +428,7 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
             central.cancelPeripheralConnection(peripheral); return
         }
         pumpControlWrites()
+        checkProgress()
     }
     func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
         guard peripheral.identifier == self.peripheral?.identifier else { return }
@@ -415,7 +442,10 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
             for packet in packets { try acceptPacket(packet) }
             if pendingPackets >= 16 || ProcessInfo.processInfo.systemUptime - lastFlush >= 0.05 { try flushACK() }
             if journal?.drained == true { finish(interrupted: !stopping) }
+            checkRollover()
+            checkProgress()
         } catch {
+            restartAfterSave = false; rolloverPending = false
             message = "Recording paused: \(error.localizedDescription)"
             if let journal = journal { send(2, stream: journal.stream) }
             // No ACK: a sample that could not be saved remains in the bounded
@@ -448,6 +478,7 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
                 let interval = lastTicks[definition.id].map { Double(packet.tick - $0) / 1000 }
                 lastTicks[definition.id] = packet.tick
                 latest[definition.id] = LiveMeasurement(value: packet.value, received: Date(), tick: packet.tick, interval: interval)
+                if definition.id == 2 { rollingPolicy.observeSpeed(packet.value, tick: packet.tick) }
                 if let previous = lastReceipt { measuredMaxGap = max(measuredMaxGap, now - previous) }
                 lastReceipt = now; rateCount += 1
                 if rateFirst == nil { rateFirst = (packet.sequence, packet.tick) }
@@ -460,6 +491,22 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
             } else {
                 message = journal.count == 0 && packet.active ? "Waiting for supported readings. Check ignition and the adapter connection." : "\(packet.demo ? "SIMULATION — " : "")Recording locally. \(journal.missing) missing samples detected."
             }
+        }
+    }
+
+    private func checkRollover() {
+        guard let journal = journal, !stopping else { return }
+        let warning = journal.bytesWritten >= RollingRecordingPolicy.capacity * 9 / 10
+        let now = ProcessInfo.processInfo.systemUptime
+        if warning != lastStorageWarning || (warning && now - lastStorageSignal >= 5) {
+            send(8, stream: journal.stream, sequence: warning ? 90 : 0)
+            lastStorageWarning = warning; lastStorageSignal = now
+        }
+        // The byte cap always stops collection, even with automatic restart off.
+        if journal.bytesWritten >= RollingRecordingPolicy.stopAt ||
+            (automaticSegments && rollingPolicy.shouldRoll(bytes: journal.bytesWritten, tick: adapterClockTick)) {
+            restartAfterSave = automaticSegments
+            requestStop()
         }
     }
 

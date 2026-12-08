@@ -82,9 +82,10 @@ class Packet:
 
 
 def control(op, stream=0, sequence=0, version=1):
-    if version not in (1,2) or op not in ((START, STOP, RESUME, ACK, DISCARD,6) if version==2 else (START, STOP, RESUME, ACK, DISCARD)) or not 0 <= stream <= 0xFFFFFFFF or not 0 <= sequence <= 0xFFFFFFFF:
+    if version not in (1,2) or op not in ((START, STOP, RESUME, ACK, DISCARD,6,8) if version==2 else (START, STOP, RESUME, ACK, DISCARD)) or not 0 <= stream <= 0xFFFFFFFF or not 0 <= sequence <= 0xFFFFFFFF:
         raise ValueError("Invalid control")
-    if op in (START, STOP, ACK, DISCARD,6) and stream == 0:
+    if op in (START, STOP, ACK, DISCARD,6,8) and stream == 0:
         raise ValueError("Control needs the current stream")
     if op==6 and sequence not in (200,400):raise ValueError('Unsupported stress rate')
+    if op==8 and sequence>100:raise ValueError('Invalid phone file percentage')
     return struct.pack("<BBII", version, op, stream, sequence)

@@ -35,6 +35,9 @@ final class DriveSync: NSObject, ObservableObject, URLSessionDataDelegate {
     @Published var pending = 0
     @Published var completed = 0
     @Published var automatic = false
+    @Published var coverage: CoverageReport?
+    @Published var coverageStatus = "Waiting for laptop analysis."
+    private var lastCoverageFetch = Date.distantPast
     var backgroundCompletion: (() -> Void)?
     private var ledger = DriveLedger()
     private var healthy = true
@@ -86,6 +89,7 @@ final class DriveSync: NSObject, ObservableObject, URLSessionDataDelegate {
         }
     }
     private func use(_ user: GIDGoogleUser?) {
+        if owner != user?.userID { coverage = nil; lastCoverageFetch = .distantPast }
         owner = user?.userID; account = user?.profile?.email ?? ""
         pending = ledger.jobs.filter { $0.owner == owner && !$0.uploaded }.count
         completed = ledger.jobs.filter { $0.owner == owner && $0.uploaded }.count
@@ -186,6 +190,11 @@ final class DriveSync: NSObject, ObservableObject, URLSessionDataDelegate {
         let (access, accountID) = try await token()
         operationOwner = accountID
         guard ledger.enabled, owner == accountID else { return }
+        if Date().timeIntervalSince(lastCoverageFetch) >= 60 {
+            lastCoverageFetch = Date()
+            do { try await refreshCoverage(access, accountID: accountID) }
+            catch { coverageStatus = "Coverage update pending. Last report retained." }
+        }
         for file in PhoneJournal.files() where file.lastPathComponent != "Active.wattune" {
             if ledger.jobs.contains(where: { $0.filename == file.lastPathComponent && $0.owner == accountID }) { continue }
             let (sha,md5,size) = try await Task.detached { try Self.fingerprints(file) }.value
@@ -251,6 +260,26 @@ final class DriveSync: NSObject, ObservableObject, URLSessionDataDelegate {
         ledger.jobs[i].nextAttempt = Date().addingTimeInterval(DriveUploadRules.delay(ledger.jobs[i].attempts))
         do { try save() } catch { status = "Could not save upload queue. Local recordings retained." }
     }
+    private func refreshCoverage(_ access: String, accountID: String) async throws {
+        let folderID = try await folder(access)
+        var query = URLComponents(string: "https://www.googleapis.com/drive/v3/files")!
+        query.queryItems = [URLQueryItem(name: "q", value: "trashed=false and '\(folderID)' in parents and appProperties has { key='wattuneCoverage' and value='1' }"), URLQueryItem(name: "fields", value: "files(id)"), URLQueryItem(name: "spaces", value: "drive")]
+        let (listing, http) = try await request(query.url!, "GET", token: access); try requireOK(http)
+        var fileID = (try json(listing)["files"] as? [[String:Any]])?.first?["id"] as? String
+        if fileID == nil {
+            let metadata = try JSONSerialization.data(withJSONObject: ["name":"Wattune-coverage-v1.json", "mimeType":"application/json", "parents":[folderID], "appProperties":["wattuneCoverage":"1"]])
+            let (created, response) = try await request(URL(string:"https://www.googleapis.com/drive/v3/files?fields=id")!, "POST", token:access, body:metadata); try requireOK(response)
+            fileID = try json(created)["id"] as? String
+        }
+        guard let id = fileID else { throw WireError.invalid("Missing coverage file identifier.") }
+        let (data, response) = try await request(URL(string:"https://www.googleapis.com/drive/v3/files/\(id)?alt=media")!, "GET", token:access); try requireOK(response)
+        if data.isEmpty { coverageStatus = "Coverage file created. Waiting for the Windows laptop."; return }
+        guard data.count <= 262144 else { throw WireError.invalid("Coverage report is too large.") }
+        let report = try JSONDecoder().decode(CoverageReport.self, from:data)
+        guard report.schema == 1, report.campaign == "unitronic-baseline-v1", report.vehicle_profile == "jetta-gli",
+              report.items.count <= 20, report.items.allSatisfy({ $0.achieved_minutes.isFinite && $0.target_minutes.isFinite && $0.achieved_minutes >= 0 && $0.target_minutes >= 0 }), owner == accountID else { throw WireError.invalid("Coverage profile does not match this baseline.") }
+        coverage = report; coverageStatus = "Latest laptop analysis received. Review when parked."
+    }
     nonisolated func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
         DispatchQueue.main.async {
             if (self.responses[dataTask.taskIdentifier]?.count ?? 0) + data.count <= 65536 { self.responses[dataTask.taskIdentifier,default:Data()].append(data) }
@@ -274,6 +303,46 @@ final class DriveSync: NSObject, ObservableObject, URLSessionDataDelegate {
     }
     nonisolated func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
         DispatchQueue.main.async { let done = self.backgroundCompletion; self.backgroundCompletion = nil; done?() }
+    }
+}
+
+struct CoverageItem: Decodable, Identifiable {
+    let id: String
+    let label: String
+    let achieved_minutes: Double
+    let target_minutes: Double
+    let detail: String
+}
+struct CoverageReport: Decodable {
+    let schema: Int
+    let campaign: String
+    let vehicle_profile: String
+    let generated_utc: String
+    let accepted_recordings: Int
+    let excluded_recordings: Int
+    let items: [CoverageItem]
+    let review_notes: [String]
+}
+@MainActor
+struct CoveragePanel: View {
+    @ObservedObject var drive = DriveSync.shared
+    var body: some View {
+        Section("Baseline coverage · review when parked") {
+            Text(drive.coverageStatus).font(.caption)
+            if let report = drive.coverage {
+                Text("Unitronic baseline · \(report.accepted_recordings) accepted segments, \(report.excluded_recordings) excluded").font(.caption)
+                Text("Analyzed: \(report.generated_utc)").font(.caption).foregroundStyle(.secondary)
+                ForEach(report.items) { item in
+                    VStack(alignment: .leading) {
+                        Text(item.label)
+                        Text(String(format: "%.1f / %.1f min · %.1f min remaining", item.achieved_minutes, item.target_minutes, max(0, item.target_minutes-item.achieved_minutes))).font(.caption)
+                        Text(item.detail).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                ForEach(Array(report.review_notes.prefix(12).enumerated()), id: \.offset) { _, note in Text(note).font(.caption) }
+            }
+            Text("Coverage is a collection plan, not tune approval. Reports update after uploads reach the awake laptop. Wi-Fi and iOS scheduling can delay updates. Never perform a maneuver just to fill a checklist while driving.").font(.caption).foregroundStyle(.secondary)
+        }
     }
 }
 
