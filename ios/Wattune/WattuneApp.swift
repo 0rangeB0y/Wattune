@@ -30,6 +30,8 @@ struct LoggerView: View {
                 List { CoveragePanel() }.navigationTitle("Coverage")
                     .toolbar { Button { DriveSync.shared.refresh() } label: { Image(systemName: "arrow.clockwise") }.accessibilityLabel("Check for coverage updates") }
             }.tabItem { Label("Coverage", systemImage: "chart.bar.xaxis") }.tag(2)
+            NavigationStack { FaultsView(logger: logger) }
+                .tabItem { Label("Faults", systemImage: "exclamationmark.triangle") }.tag(4)
             NavigationStack { SettingsView(logger: logger) }
                 .tabItem { Label("Settings", systemImage: "gearshape") }.tag(3)
         }.tint(.teal)

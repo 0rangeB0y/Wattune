@@ -10,6 +10,93 @@ struct LiveMeasurement {
 }
 
 final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeripheralDelegate {
+    @Published var faultSupported = false
+    @Published var faultScanning = false
+    @Published var faultProgress = 0.0
+    @Published var faultMessage = "Connect the adapter, then scan without choosing a warning light."
+    @Published var faultReport = FaultReport.saved()
+    @Published var faultReportDate = (try? FileManager.default.attributesOfItem(atPath: FaultReport.savedURL.path)[.modificationDate]) as? Date
+    private let faultUUID = CBUUID(string: "7bc01003-96ce-4cce-a5a0-8d567b11e001")
+    private var faultCharacteristic: CBCharacteristic?
+    private var faultRun: UInt32 = 0
+    private var faultKind = 0
+    private var faultBytes = Data()
+    private var faultLength = 0
+    private var faultBusy = false
+    private var faultDeadline = 0.0
+    private var faultTimeout: DispatchWorkItem?
+
+    private func faultFail(_ text: String) {
+        faultTimeout?.cancel(); faultTimeout = nil; faultBusy = false; faultScanning = false; faultMessage = text
+    }
+    private func faultWord(_ value: UInt32) -> [UInt8] {
+        (0..<4).map { UInt8(truncatingIfNeeded: value >> ($0 * 8)) }
+    }
+    private func faultReadWord(_ bytes: [UInt8], _ index: Int) -> UInt32 {
+        (0..<4).reduce(UInt32(0)) { $0 | UInt32(bytes[index + $1]) << ($1 * 8) }
+    }
+    func startFaultScan() {
+        guard ready, faultSupported, !recording, !stopping, !rolloverPending, !adapterActive, buffered == 0, !faultScanning else {
+            faultMessage = "Connect the adapter and finish saving any recording before scanning."; return
+        }
+        faultRun = UInt32.random(in: 1...UInt32.max); faultBytes = Data(); faultLength = 0
+        faultScanning = true; faultProgress = 0; faultDeadline = ProcessInfo.processInfo.systemUptime + 180
+        faultMessage = "Checking parked/engine-off conditions, then scanning modules…"
+        faultWrite([1] + faultWord(faultRun), kind: 1)
+    }
+    private func faultWrite(_ bytes: [UInt8], kind: Int) {
+        guard faultScanning, !faultBusy, let peripheral = peripheral, let characteristic = faultCharacteristic else { return }
+        guard ProcessInfo.processInfo.systemUptime < faultDeadline else { faultFail("Scan timed out; last saved report is unchanged."); return }
+        faultBusy = true; faultKind = kind
+        let timeout = DispatchWorkItem { [weak self] in self?.faultFail("Fault-scan connection stalled. Reconnect; previous results are preserved.") }
+        faultTimeout?.cancel(); faultTimeout = timeout; DispatchQueue.main.asyncAfter(deadline: .now() + 6, execute: timeout)
+        peripheral.writeValue(Data(bytes), for: characteristic, type: .withResponse)
+    }
+    private func faultPoll() {
+        let run = faultRun
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { [weak self] in
+            guard let self = self, self.faultScanning, self.faultRun == run else { return }
+            self.faultWrite([0], kind: 0)
+        }
+    }
+    private func faultReceive(_ data: Data) {
+        guard faultScanning, faultBusy else { return }
+        faultTimeout?.cancel(); faultTimeout = nil; faultBusy = false
+        let b = [UInt8](data)
+        guard b.first == 1 else { faultFail("Adapter rejected the fault-report request."); return }
+        if faultKind == 1 {
+            guard b.count == 2, b[1] == 1 else { faultFail("Adapter is busy. Finish the recording and retry."); return }
+            faultPoll(); return
+        }
+        if faultKind == 0 {
+            guard b.count == 14 else { faultFail("Invalid fault-scan status."); return }
+            let run = faultReadWord(b, 2)
+            if run != faultRun { faultPoll(); return }
+            let completed = Int(b[6]) | Int(b[7]) << 8
+            let total = Int(b[8]) | Int(b[9]) << 8
+            faultProgress = total > 0 ? min(1, Double(completed) / Double(total)) : 0
+            if b[1] == 5 { faultFail("Adapter busy; no scan was started."); return }
+            if b[1] == 2 { faultMessage = "Scanning modules: \(completed)/\(total) checks"; faultPoll(); return }
+            guard b[1] == 3 || b[1] == 4 else { faultPoll(); return }
+            faultLength = Int(faultReadWord(b, 10))
+            guard faultLength > 0 && faultLength <= 24576 else { faultFail("Invalid report size."); return }
+            faultBytes = Data(); faultWrite([2] + faultWord(0) + faultWord(faultRun), kind: 2); return
+        }
+        guard b.count > 10, b.count <= 170, faultReadWord(b, 2) == faultRun,
+              Int(faultReadWord(b, 6)) == faultBytes.count, faultBytes.count + b.count - 10 <= faultLength else {
+            faultFail("Incomplete or changed report; results were not accepted."); return
+        }
+        faultBytes.append(contentsOf: b.dropFirst(10))
+        if faultBytes.count < faultLength {
+            faultWrite([2] + faultWord(UInt32(faultBytes.count)) + faultWord(faultRun), kind: 2); return
+        }
+        do {
+            let report = try FaultReport.validated(faultBytes)
+            try faultBytes.write(to: FaultReport.savedURL, options: .atomic)
+            faultReport = report; faultReportDate = Date(); faultScanning = false
+            faultMessage = report.finished ? "Saved scan. Read \(report.readModules) of 27 candidate modules; review unread modules below." : "Scan stopped: parked/engine-off or ECU identity checks failed. Partial report saved."
+        } catch { faultFail("Could not save fault report: " + error.localizedDescription) }
+    }
     @Published var message = "Connect the Wattune adapter to record all supported measurements."
     @Published var devices = [CBPeripheral]()
     @Published var connectionStatus = "Bluetooth disconnected"
@@ -88,6 +175,8 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
     }
     private func resetControlWrites() { controlOutbox.reset(); commandStartedAt = nil }
     private func failConnection(_ detail: String) {
+        if faultScanning { faultFail("Disconnected during scan; previous saved results are unchanged.") }
+        faultSupported = false; faultCharacteristic = nil
         resetControlWrites()
         cancelTimeout(); ready = false; controlCharacteristic = nil; wantConnection = false
         transportReady = false; adapterStatusConfirmed = false
@@ -244,6 +333,7 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
         }
     }
     func start(label: String, stressRate: UInt32? = nil, continuing: Bool = false) {
+        guard !faultScanning else { message = "Finish the fault scan before recording."; return }
         guard adapterVersion == 2 else { message = "Update the adapter firmware before using the expanded logger."; return }
         guard ready, adapterStatusConfirmed, progress.fresh(at: ProcessInfo.processInfo.systemUptime), journal == nil, !adapterActive else { message = "Wait for a responding, idle adapter before starting."; return }
         do {
@@ -365,6 +455,8 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
     }
     func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
         guard peripheral.identifier == self.peripheral?.identifier else { return }
+        if faultScanning { faultFail("Disconnected during scan. Previous results remain saved.") }
+        faultSupported = false; faultCharacteristic = nil
         resetControlWrites()
         cancelTimeout(); ready = false; controlCharacteristic = nil
         transportReady = false; adapterStatusConfirmed = false
@@ -379,11 +471,12 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
         guard peripheral.identifier == self.peripheral?.identifier else { return }
         if let error = error { failConnection(error.localizedDescription); return }
         guard let found = peripheral.services?.first(where: { $0.uuid == service }) else { failConnection("Wattune BLE service is missing."); return }
-        peripheral.discoverCharacteristics([CBUUID(string: BLEPacket.data), CBUUID(string: BLEPacket.control)], for: found)
+        peripheral.discoverCharacteristics([CBUUID(string: BLEPacket.data), CBUUID(string: BLEPacket.control), faultUUID], for: found)
     }
     func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
         guard peripheral.identifier == self.peripheral?.identifier else { return }
         if let error = error { failConnection(error.localizedDescription); return }
+        faultCharacteristic = service.characteristics?.first { $0.uuid == faultUUID }; faultSupported = faultCharacteristic != nil
         controlCharacteristic = service.characteristics?.first { $0.uuid == CBUUID(string: BLEPacket.control) }
         guard controlCharacteristic != nil, let data = service.characteristics?.first(where: { $0.uuid == CBUUID(string: BLEPacket.data) }) else {
             failConnection("The adapter is missing the required Bluetooth characteristics."); return
@@ -419,6 +512,11 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
         } else { send(3, stream: 0) }
     }
     func peripheral(_ peripheral: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: Error?) {
+        if peripheral.identifier == self.peripheral?.identifier, characteristic.uuid == faultUUID {
+            guard faultScanning, faultBusy else { return }
+            if let error = error { faultFail(error.localizedDescription) } else { peripheral.readValue(for: characteristic) }
+            return
+        }
         guard peripheral.identifier == self.peripheral?.identifier,
               characteristic.uuid == CBUUID(string: BLEPacket.control), controlOutbox.inFlight != nil else { return }
         if let began = commandStartedAt { maximumCommandMs = max(maximumCommandMs, (ProcessInfo.processInfo.systemUptime - began) * 1000) }
@@ -432,6 +530,11 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
     }
     func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
         guard peripheral.identifier == self.peripheral?.identifier else { return }
+        if characteristic.uuid == faultUUID {
+            if let error = error { faultFail(error.localizedDescription) }
+            else if let bytes = characteristic.value { faultReceive(bytes) }
+            return
+        }
         if let error = error { message = error.localizedDescription; return }
         guard characteristic.uuid == CBUUID(string: BLEPacket.data), let bytes = characteristic.value else { return }
         do {

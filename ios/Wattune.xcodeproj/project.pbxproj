@@ -81,6 +81,8 @@
 				<string>000000000000000000000021</string>
 				<string>000000000000000000000023</string>
 				<string>000000000000000000000025</string>
+				<string>000000000000000000000030</string>
+				<string>000000000000000000000032</string>
 			</array>
 			<key>path</key>
 			<string>Wattune</string>
@@ -171,6 +173,8 @@
 				<string>000000000000000000000022</string>
 				<string>000000000000000000000024</string>
 				<string>000000000000000000000026</string>
+				<string>000000000000000000000031</string>
+				<string>000000000000000000000033</string>
 			</array>
 			<key>runOnlyForDeploymentPostprocessing</key>
 			<integer>0</integer>
@@ -551,6 +555,42 @@
 			<string>PBXBuildFile</string>
 			<key>fileRef</key>
 			<string>000000000000000000000025</string>
+		</dict>
+		<key>000000000000000000000030</key>
+		<dict>
+			<key>isa</key>
+			<string>PBXFileReference</string>
+			<key>lastKnownFileType</key>
+			<string>sourcecode.swift</string>
+			<key>path</key>
+			<string>FaultReport.swift</string>
+			<key>sourceTree</key>
+			<string>&lt;group&gt;</string>
+		</dict>
+		<key>000000000000000000000031</key>
+		<dict>
+			<key>isa</key>
+			<string>PBXBuildFile</string>
+			<key>fileRef</key>
+			<string>000000000000000000000030</string>
+		</dict>
+		<key>000000000000000000000032</key>
+		<dict>
+			<key>isa</key>
+			<string>PBXFileReference</string>
+			<key>lastKnownFileType</key>
+			<string>sourcecode.swift</string>
+			<key>path</key>
+			<string>FaultsView.swift</string>
+			<key>sourceTree</key>
+			<string>&lt;group&gt;</string>
+		</dict>
+		<key>000000000000000000000033</key>
+		<dict>
+			<key>isa</key>
+			<string>PBXBuildFile</string>
+			<key>fileRef</key>
+			<string>000000000000000000000032</string>
 		</dict>
 	</dict>
 	<key>rootObject</key>

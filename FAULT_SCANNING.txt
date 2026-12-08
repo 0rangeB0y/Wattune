@@ -1,0 +1,54 @@
+READ-ONLY FAULT SCANNING
+
+Run fault_scan.py --output <private-local-json-path> with the A0 on USB and
+car parked, ignition on, engine off. The firmware checks engine RPM, speed,
+and software 5G0906259Q / 0007, then rechecks speed before each module.
+No warning-light selection is needed. Recording must be stopped and its
+adapter buffer drained. The scanner owns diagnostics until it finishes.
+
+The dedicated FAULTSCAN command has no arbitrary transmit/payload interface.
+It reads OBD 01 status, 03 stored, 07 pending and 0A permanent emissions DTCs,
+and UDS 19 01 AF (count/format) and 19 02 AF (failure-related DTC status bits; excludes tests only marked not completed). No clear, routine, adaptation, session change, security access,
+reset, coding, or programming service exists in this scanner.
+ISO-TP flow control is used only to receive the response being requested.
+
+Candidate profile: 27 module addresses relevant to MQB equipment, including
+engine, gateway, ABS, instruments, airbags, steering, body and infotainment.
+Address facts reviewed at https://github.com/ConnorHowell/vag-uds-ids
+on 2026-12-08 (ODIS-derived community reference). This is not an authoritative
+VIN-specific installation list. Unreachable/unsupported modules are reported;
+absence of a reply does not prove a module is absent or free of faults.
+Manual-transmission GLI profile does not query a DSG transmission controller.
+Submodules behind a master are not independently enumerated. Some warning
+lights (e.g. normal key-on lamp tests or service reminders) need not have DTCs.
+
+The USB capture retains each response as raw hex, plus any available UDS format
+identifier. The phone stores the compact report with raw 24-bit codes, status
+bytes and supported-status masks. No descriptions are guessed for unknown codes.
+Replies above 4095 bytes fail explicitly rather than silently truncating.
+One request at a time; 120 ms gap; 1600 ms absolute deadline per request,
+including response-pending replies. No retries, no sweeping arbitration IDs.
+A failed stationary/identity precondition aborts and preserves partial results.
+
+PHONE FAULTS TAB — 0.6.0 build 10
+The Faults tab scans the candidate profile with one button; no light/module selection.
+New encrypted MITM-protected GATT read/write characteristic ends in 1003.
+Write 01 + little-endian run ID to enqueue a scan; 00 selects a status read;
+02 + LE byte offset + run ID selects up to 160 JSON bytes. Reads carry the run
+ID and offset; the phone rejects mismatches and incomplete payloads. No arbitrary
+CAN or diagnostic payload is accepted. Status/page requests never touch the car.
+A completed or aborted report is immutable until another scan starts. Up to 256
+fault-related records fit; overflow is prominently marked. Reports above the
+transport limit fail explicitly. Scan/telemetry are mutually exclusive. BLE
+recordings are not modified. No fault-clearing action exists.
+The latest accepted report is saved atomically on the phone as
+Wattune-latest-fault-scan.json, shown with saved timestamp and available to Share.
+Fault reports are not yet part of automatic Drive recording uploads.
+Swift syntax was checked on Windows; Xcode compile and iPhone BLE UI test still
+require a Mac. Pure Swift fault-report tests are included for swift test.
+Unknown codes stay raw. Door-lock, radar-position and fuel-flap description
+matches are community references, not a verified factory dataset for each
+individual module. Each known description links to its source in the app.
+Sources: https://vagcode.info/en/components/9525832ef429a94e48a221af28e61118.html
+https://forums.ross-tech.com/index.php?threads/37861/
+https://forums.ross-tech.com/index.php?threads/29355/

@@ -8,16 +8,16 @@ namespace Wattune {
 // The same implementation terminates the USB and ECU sides independently:
 // no USB frame is forwarded before the complete request has been validated.
 struct Frame { uint8_t b[8]{}; };
-struct IsoTP {
+template<size_t Capacity> struct IsoTPBuffer {
     using Send = bool (*)(void*, const Frame&);
     using Receive = void (*)(void*, const uint8_t*, size_t);
     Send send; Receive receive; void* context;
-    uint8_t rx[128]{}, tx[128]{};
+    uint8_t rx[Capacity]{}, tx[Capacity]{};
     size_t rxSize=0, rxAt=0, txSize=0, txAt=0;
     uint8_t rxSeq=1, txSeq=1, block=0, blockSent=0, waits=0;
     bool waiting=false, fault=false;
     uint32_t rxTime=0, txTime=0, next=0, separation=0;
-    IsoTP(Send s, Receive r, void* c):send(s),receive(r),context(c) {}
+    IsoTPBuffer(Send s, Receive r, void* c):send(s),receive(r),context(c) {}
     bool busy() const { return txSize || rxSize; }
     void reset() { rxSize=rxAt=txSize=txAt=0; waiting=false; fault=false; }
     bool emit(const Frame& f) {
@@ -72,4 +72,5 @@ struct IsoTP {
         else if(block && ++blockSent>=block) waiting=true;
     }
 };
+using IsoTP = IsoTPBuffer<128>;
 }

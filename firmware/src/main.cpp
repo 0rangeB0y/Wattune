@@ -12,12 +12,15 @@
 
 #include "gateway.h"
 #include "collector.h"
+#include "fault_scan.h"
+#include "fault_report.h"
 #if WATTUNE_BENCH
 #include "bench_ecu.h"
 #include "gateway_tests.h"
 #include "collector_tests.h"
 #include "compact_tests.h"
 #include "ordered_tests.h"
+#include "fault_tests.h"
 #else
 #include <driver/twai.h>
 #endif
@@ -26,6 +29,10 @@ using namespace Wattune;
 const char* serviceUUID="7bc01000-96ce-4cce-a5a0-8d567b11e001";
 const char* dataUUID="7bc01001-96ce-4cce-a5a0-8d567b11e001";
 const char* controlUUID="7bc01002-96ce-4cce-a5a0-8d567b11e001";
+const char* faultUUID="7bc01003-96ce-4cce-a5a0-8d567b11e001";
+FaultReport faultReport;
+SemaphoreHandle_t faultMutex;
+uint8_t faultState=0;uint32_t faultRun=0;uint16_t faultProgress=0;
 BLECharacteristic* dataCharacteristic;
 BLE2902* dataSubscription;
 Ring<2048> samples;
@@ -91,6 +98,57 @@ bool ecuFrame(void*, const Frame& f) {
 }
 void legacySample(void*,uint8_t,uint16_t,uint32_t) {}
 Gateway gateway(hostFrame,ecuFrame,legacySample,nullptr);
+bool faultSend(void*,uint16_t id,const Frame& frame) {
+#if WATTUNE_BENCH
+    (void)id;(void)frame;return true; // Tests never initialize the vehicle bus.
+#else
+    if(!canReady)return false;
+    twai_message_t message{};message.identifier=id;message.data_length_code=8;message.ss=1;
+    memcpy(message.data,frame.b,8);return twai_transmit(&message,0)==ESP_OK;
+#endif
+}
+void faultResult(void*,int module,const uint8_t* req,size_t rn,const uint8_t* data,size_t n,const char* status) {
+    faultReport.accept(module,req,rn,data,n,status);
+    Serial.printf("FAULT {\"module\":\"%s\",\"tx\":%u,\"status\":\"%s\",\"request\":\"",module<0?"Preflight":faultModules[module].name,module<0?0x7e0:faultModules[module].tx,status);
+    for(size_t i=0;i<rn;i++)Serial.printf("%02X",req[i]);Serial.print("\",\"response\":\"");
+    for(size_t i=0;i<n;i++)Serial.printf("%02X",data[i]);Serial.println("\"}");
+}
+FaultScan faultScan(faultSend,faultResult,nullptr);
+bool scanWasActive=false;
+bool beginFaultScan(uint32_t now,uint32_t run) {
+    if(active || samples.front() || gateway.owner!=Gateway::None || gateway.pendingSize || gateway.host.busy() || gateway.ecu.busy() || faultScan.active)return false;
+    xSemaphoreTake(faultMutex,portMAX_DELAY);
+    faultReport.reset();faultState=2;faultProgress=0;faultRun=run;
+    xSemaphoreGive(faultMutex);
+    faultScan.start(now);scanWasActive=true;Serial.println("FAULT BEGIN");return true;
+}
+class FaultCallbacks:public BLECharacteristicCallbacks {
+    void onWrite(BLECharacteristic* c) override {
+        const auto value=c->getValue();const auto* p=reinterpret_cast<const uint8_t*>(value.data());
+        if(!connected || value.empty())return;
+        // GATT enforces encrypted authenticated writes, just like recording controls.
+        if(value.size()==5&&p[0]==1) {
+            Command command{};command.connection=connectionGeneration;command.bytes[1]=9;
+            memcpy(command.bytes+2,p+1,4);bool ok=xQueueSend(commands,&command,0)==pdTRUE;
+            uint8_t ack[]={1,uint8_t(ok?1:5)};c->setValue(ack,2);return;
+        }
+        uint8_t out[170]{};size_t n=0;
+        xSemaphoreTake(faultMutex,portMAX_DELAY);
+        if(value.size()==1&&p[0]==0) {
+            out[0]=1;out[1]=faultState;put32(out+2,faultRun);out[6]=faultProgress;out[7]=faultProgress>>8;
+            out[8]=8+faultModuleCount*3;out[9]=0;put32(out+10,faultReport.length);n=14;
+        } else if(value.size()==9&&p[0]==2&&get32(p+5)==faultRun&&(faultState==3||faultState==4)) {
+            uint32_t offset=get32(p+1);
+            if(offset<=faultReport.length) {
+                out[0]=1;out[1]=faultState;put32(out+2,faultRun);put32(out+6,offset);
+                size_t take=faultReport.length-offset;if(take>160)take=160;
+                memcpy(out+10,faultReport.json+offset,take);n=10+take;
+            }
+        }
+        xSemaphoreGive(faultMutex);
+        if(!n){out[0]=0xff;n=1;}c->setValue(out,n);
+    }
+};
 void measurementSample(void*,uint8_t channel,const uint8_t* raw,size_t width,uint32_t now) {
     if(!active || streamSimulation)return;
     samples.push(packetV2(channel,sourceFlag,stream,++sequence,now-epoch,raw,width));
@@ -114,6 +172,7 @@ void serviceVehicle(uint32_t now) {
         char c=Serial.read();
         if(c=='\r') {
             if(!serialOverflow && serialAt==8 && memcmp(serialLine,"WATTUNE?",8)==0) {
+                Serial.printf("WATTUNE FAULTS revision=1 modules=%u active=%u read_only=1\n",unsigned(faultModuleCount),faultScan.active);
                 Serial.printf("WATTUNE wire=2 mode=%s completed=%lu timeouts=%lu rejected=%lu dropped=%lu active=%u identity=%u queued=%u\n",
                     WATTUNE_BENCH?"bench":"live",(unsigned long)gateway.completed,
                     (unsigned long)gateway.timeouts,(unsigned long)gateway.rejected,
@@ -127,8 +186,11 @@ void serviceVehicle(uint32_t now) {
                 Serial.printf("WATTUNE PACKING mtu=%u enabled=%u frames=%lu measurements=%lu bytes=%lu\n",
                     peerMTU,compactMode,(unsigned long)packedFrames,(unsigned long)sentMeasurements,(unsigned long)payloadBytes);
             }
+            if(!serialOverflow && serialAt==9 && memcmp(serialLine,"FAULTSCAN",9)==0) {
+                if(!beginFaultScan(now,esp_random()))Serial.println("FAULT BUSY");
+            }
             Frame f;
-            if(!serialOverflow && parseUSB(serialLine,serialAt,f))gateway.usb(f,now);
+            if(!faultScan.active && !serialOverflow && parseUSB(serialLine,serialAt,f))gateway.usb(f,now);
             serialAt=0; serialOverflow=false;
         } else if(c!='\n') {
             if(serialAt<sizeof(serialLine))serialLine[serialAt++]=c;
@@ -136,7 +198,7 @@ void serviceVehicle(uint32_t now) {
         }
     }
     gateway.phoneActive=false;
-    collector.enabled=active && !streamSimulation;
+    collector.enabled=active && !streamSimulation && !faultScan.active;
     collector.backpressure=samples.size()>=1536;
 #if WATTUNE_BENCH
     bench.poll(now); Frame frame;
@@ -144,12 +206,20 @@ void serviceVehicle(uint32_t now) {
 #else
     twai_message_t message;
     for(unsigned i=0;canReady && i<64 && twai_receive(&message,0)==ESP_OK;i++) {
-        if(message.extd || message.rtr || message.identifier!=0x7e8 || message.data_length_code!=8)continue;
-        Frame f; memcpy(f.b,message.data,8); gateway.can(f,now);
+        if(message.extd || message.rtr || message.data_length_code!=8)continue;
+        Frame f; memcpy(f.b,message.data,8);
+        if(faultScan.active)faultScan.input(message.identifier,f,now);
+        else if(message.identifier==0x7e8)gateway.can(f,now);
     }
 #endif
-    gateway.poll(now,false);
-    collector.poll(now);
+    if(faultScan.active)faultScan.poll(now);
+    else {gateway.poll(now,false);collector.poll(now);}
+    if(scanWasActive) {
+        xSemaphoreTake(faultMutex,portMAX_DELAY);faultProgress=faultScan.step;
+        if(!faultScan.active){faultReport.build(faultScan.step==8+faultModuleCount*3);faultState=faultScan.step==8+faultModuleCount*3?3:4;}
+        xSemaphoreGive(faultMutex);
+        if(!faultScan.active){scanWasActive=false;Serial.printf("FAULT END steps=%u expected=%u\n",faultScan.step,unsigned(8+faultModuleCount*3));}
+    }
 }
 uint32_t newStream() { uint32_t id; do { id=esp_random(); } while(!id); return id; }
 class ServerCallbacks : public BLEServerCallbacks {
@@ -230,6 +300,7 @@ void setup() {
     if(!failed)failed=runCollectorTests(checks);
     if(!failed)failed=runCompactTests(checks);
     if(!failed)failed=runOrderedTests(checks);
+    if(!failed)failed=runFaultTests(checks);
     Serial.printf("WATTUNE BENCH SELFTEST %s checks=%u line=%d\n",failed?"FAIL":"PASS",checks,failed);
     if(failed)while(true)delay(1000);
     benchmarkOrderedCodec();
@@ -242,7 +313,9 @@ void setup() {
     general.tx_queue_len=4;general.rx_queue_len=64;
     twai_timing_config_t timing=TWAI_TIMING_CONFIG_500KBITS();
     twai_filter_config_t filter{}; filter.single_filter=true;
-    filter.acceptance_code=0x7e8u<<21; filter.acceptance_mask=~(0x7ffu<<21);
+    // Receive diagnostic 0x700-0x7FF only; software admits the current exact
+    // response address. Transmit IDs remain fixed by the scan/telemetry plans.
+    filter.acceptance_code=0x700u<<21; filter.acceptance_mask=~(0x700u<<21);
     canReady=twai_driver_install(&general,&timing,&filter)==ESP_OK && twai_start()==ESP_OK;
     Serial.printf("Wattune USB + BLE LIVE: CAN %s; idle until a read request or phone recording.\n",canReady?"ready":"unavailable");
 #endif
@@ -256,6 +329,7 @@ void setup() {
     stream=newStream(); epoch=millis();
     gateway.response=responseReceived;
     commands=xQueueCreate(16, sizeof(Command));
+    faultMutex=xSemaphoreCreateMutex();
     BLEDevice::init(WATTUNE_BENCH ? "Wattune A0 BENCH" : "Wattune A0");
     BLEDevice::setMTU(185);
     BLEDevice::setCustomGapHandler(gapDiagnostics);
@@ -279,6 +353,9 @@ void setup() {
     auto* control=service->createCharacteristic(controlUUID, BLECharacteristic::PROPERTY_WRITE);
     control->setAccessPermissions(ESP_GATT_PERM_WRITE_ENC_MITM);
     control->setCallbacks(new ControlCallbacks());
+    auto* faults=service->createCharacteristic(faultUUID,BLECharacteristic::PROPERTY_READ|BLECharacteristic::PROPERTY_WRITE);
+    faults->setAccessPermissions(ESP_GATT_PERM_READ_ENC_MITM|ESP_GATT_PERM_WRITE_ENC_MITM);
+    faults->setCallbacks(new FaultCallbacks());
     service->start();
     auto* advertising=BLEDevice::getAdvertising();
     advertising->addServiceUUID(serviceUUID); advertising->setScanResponse(true);
@@ -293,8 +370,10 @@ void loop() {
         if(!connected || command.connection!=connectionGeneration)continue;
         const uint8_t op=command.bytes[1];
         const uint32_t requested=get32(command.bytes+2), ack=get32(command.bytes+6);
-        if ((op==1 && ack==0 || op==6 && (ack==200 || ack==400)) && requested!=0) {
-            if (!active && !samples.front()) {
+        if(op==9) {
+            if(!beginFaultScan(now,requested)) {xSemaphoreTake(faultMutex,portMAX_DELAY);if(!faultScan.active){faultState=5;faultRun=requested;}xSemaphoreGive(faultMutex);}
+        } else if ((op==1 && ack==0 || op==6 && (ack==200 || ack==400)) && requested!=0) {
+            if (!active && !samples.front() && !faultScan.active) {
                 stream=requested; sequence=0; epoch=now; samples.clear(); phoneStorageWarning=false;
                 active=true; lastSample=now; sentSequence=highestSent=0; lastProgress=now;
                 streamSimulation=op==6; simulationRate=op==6?ack:200; collector.reset();
