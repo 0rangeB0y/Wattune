@@ -49,7 +49,7 @@ estimate requires fresh airflow and RPM and retains its estimated label.
 
 THROUGHPUT
 BLE v2 still uses 20-byte notifications, even at minimum ATT MTU 23. Up to
-eight readings can be in flight. The phone appends small journal batches,
+32 readings can be in flight. The phone appends small journal batches,
 flushes them to disk, then cumulatively acknowledges saved readings. It
 limits UI refreshes and retains a bounded replay cache. Recovery reads the
 journal incrementally instead of loading every line into memory at once.
@@ -115,3 +115,16 @@ A0 CAN RX4/TX5, enable pins13/21 low, 500 kbit/s, ECU 7E0/7E8 only.
 Bench image never initializes CAN. Build does not automatically upload.
 Keep the original private 16 MB device backup; restoration by writing it has
 not been tested. WATTUNE? is a local status command and makes no car request.
+
+Bluetooth throughput recovery (2026-12-07)
+The first 200/s USB-only iPhone stress test received 6328 of 9031 generated
+readings across all 62 channels, with 2703 missing (29.93%). Stop, save and
+automatic Drive import worked; this was NOT a lossless throughput pass.
+The adapter now requests 15-30 ms connection events with zero slave latency,
+pipelines up to 32 readings, and advances its send position only after BLE
+stack acceptance. Samples are still retained until durable phone ACKs.
+WATTUNE? reports negotiated timing and accepted/failed notification counts.
+The 20-byte wire v2 protocol and existing iPhone ACK batching are unchanged.
+The 200/s and 400/s simulation still run at their selected rate: no hidden
+rate reduction or enlarged recording buffer masks a slow link. Retesting
+on the phone is required; the scheduler bench test cannot prove radio speed.

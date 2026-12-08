@@ -31,6 +31,10 @@ volatile bool connected=false, authenticated=false, needsAdvertising=false;
 volatile uint32_t authEvents=0, controlWrites=0, rejectedControls=0, queuedControls=0;
 volatile uint8_t authFailure=0;
 uint32_t notifications=0;
+uint32_t notifyAccepted=0, notifyFailed=0;
+bool lastNotifyAccepted=false;
+volatile uint16_t connectionInterval=0, connectionLatency=0;
+volatile uint8_t connectionUpdateStatus=255;
 uint32_t passkey, stream, sequence=0, epoch=0, lastSample=0, lastSend=0;
 uint32_t lastStatus=0, lastContact=0, sentSequence=0;
 bool active=false, statusPending=false, streamSimulation=false;
@@ -94,6 +98,9 @@ void serviceVehicle(uint32_t now) {
                 Serial.printf("WATTUNE BLE connected=%u authenticated=%u subscribed=%u auth_events=%lu auth_failure=%u writes=%lu rejected=%lu queued=%lu notifications=%lu\n",
                     connected,authenticated,dataSubscription && dataSubscription->getNotifications(),(unsigned long)authEvents,authFailure,
                     (unsigned long)controlWrites,(unsigned long)rejectedControls,(unsigned long)queuedControls,(unsigned long)notifications);
+                Serial.printf("WATTUNE TRANSFER window=%u interval_us=%lu latency=%u update_status=%u accepted=%lu failed=%lu\n",
+                    unsigned(notificationWindow),(unsigned long)connectionInterval*1250,connectionLatency,connectionUpdateStatus,
+                    (unsigned long)notifyAccepted,(unsigned long)notifyFailed);
             }
             Frame f;
             if(!serialOverflow && parseUSB(serialLine,serialAt,f))gateway.usb(f,now);
@@ -122,10 +129,27 @@ void serviceVehicle(uint32_t now) {
 uint32_t newStream() { uint32_t id; do { id=esp_random(); } while(!id); return id; }
 class ServerCallbacks : public BLEServerCallbacks {
     void onConnect(BLEServer*) override { connected=true; authenticated=false; }
+    void onConnect(BLEServer* server, esp_ble_gatts_cb_param_t* param) override {
+        connectionInterval=param->connect.conn_params.interval;
+        connectionLatency=param->connect.conn_params.latency;
+        connectionUpdateStatus=255;
+        // 15–30 ms, no skipped events, 4 s supervision timeout. The phone makes
+        // the final choice; record its actual parameters rather than assuming.
+        server->updateConnParams(param->connect.remote_bda,12,24,0,400);
+    }
     void onDisconnect(BLEServer*) override {
         connected=false; authenticated=false; needsAdvertising=true;
     }
 };
+void gapDiagnostics(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_param_t* param) {
+    if(event==ESP_GAP_BLE_UPDATE_CONN_PARAMS_EVT) {
+        connectionUpdateStatus=param->update_conn_params.status;
+        if(param->update_conn_params.status==ESP_BT_STATUS_SUCCESS) {
+            connectionInterval=param->update_conn_params.conn_int;
+            connectionLatency=param->update_conn_params.latency;
+        }
+    }
+}
 class SecurityCallbacks : public BLESecurityCallbacks {
     uint32_t onPassKeyRequest() override { return passkey; }
     void onPassKeyNotify(uint32_t pin) override { Serial.printf("Pairing code: %06u\n", pin); }
@@ -152,10 +176,21 @@ class ControlCallbacks : public BLECharacteristicCallbacks {
         else ++rejectedControls; // only loop() mutates stream/buffer state
     }
 };
-void notifyPacket(const Packet& p) {
+class DataCallbacks : public BLECharacteristicCallbacks {
+    void onStatus(BLECharacteristic*, Status status, uint32_t) override {
+        // Arduino-ESP32 2.0.17 invokes this synchronously from notify().
+        // Stack acceptance is not phone persistence; only the phone ACK frees data.
+        lastNotifyAccepted=status==Status::SUCCESS_NOTIFY;
+    }
+};
+bool notifyPacket(const Packet& p) {
+    if(!connected || !authenticated || !dataSubscription->getNotifications())return false;
+    lastNotifyAccepted=false;
     dataCharacteristic->setValue(const_cast<uint8_t*>(p.bytes), packetSize);
     dataCharacteristic->notify();
     ++notifications;
+    if(lastNotifyAccepted)++notifyAccepted;else ++notifyFailed;
+    return lastNotifyAccepted;
 }
 void setup() {
     Serial.begin(1000000);
@@ -190,6 +225,7 @@ void setup() {
     gateway.response=responseReceived;
     commands=xQueueCreate(16, sizeof(Command));
     BLEDevice::init(WATTUNE_BENCH ? "Wattune A0 BENCH" : "Wattune A0");
+    BLEDevice::setCustomGapHandler(gapDiagnostics);
     BLEDevice::setEncryptionLevel(ESP_BLE_SEC_ENCRYPT_MITM);
     BLEDevice::setSecurityCallbacks(new SecurityCallbacks());
     auto* security=new BLESecurity();
@@ -202,6 +238,7 @@ void setup() {
     auto* server=BLEDevice::createServer(); server->setCallbacks(new ServerCallbacks());
     auto* service=server->createService(serviceUUID);
     dataCharacteristic=service->createCharacteristic(dataUUID, BLECharacteristic::PROPERTY_NOTIFY);
+    dataCharacteristic->setCallbacks(new DataCallbacks());
     auto* descriptor=new BLE2902();
     dataSubscription=descriptor;
     descriptor->setAccessPermissions(ESP_GATT_PERM_READ_ENCRYPTED | ESP_GATT_PERM_WRITE_ENCRYPTED);
@@ -254,16 +291,20 @@ void loop() {
     if (connected && authenticated) {
         if (statusPending || uint32_t(now-lastStatus)>1000) {
             uint8_t health[]={uint8_t(streamSimulation?0:collector.identity),uint8_t(samples.size()),uint8_t(samples.size()>>8),uint8_t(collector.failures>255?255:collector.failures)};
-            notifyPacket(packetV2(0,(streamSimulation?1:sourceFlag)|(active?2:0)|(!streamSimulation && collector.backpressure?4:0),stream,sequence,uint32_t(now-epoch)>86400000?86400000:now-epoch,health,4));
-            statusPending=false; lastStatus=now;
+            if(notifyPacket(packetV2(0,(streamSimulation?1:sourceFlag)|(active?2:0)|(!streamSimulation && collector.backpressure?4:0),stream,sequence,uint32_t(now-epoch)>86400000?86400000:now-epoch,health,4))) {
+                statusPending=false; lastStatus=now;
+            } else {
+                // Preserve status-before-data ordering on START/RESUME.
+                delay(2);return;
+            }
         }
         if(uint32_t(now-lastProgress)>=500 && uint32_t(now-lastSend)>=500)sentSequence=0;
-        // At most eight unacknowledged notifications. ACKs follow durable phone writes.
-        for(size_t i=0;i<8 && i<samples.size();i++) {
-            const Packet* p=samples.at(i);const uint32_t seq=get32(p->bytes+8);
-            if(seq<=sentSequence)continue;
-            notifyPacket(*p);sentSequence=seq;if(seq>highestSent)highestSent=seq;lastSend=now;
-            break;
+        // Pipeline four phone batches; never discard a sample on stack acceptance.
+        if(const Packet* p=nextNotification(samples,sentSequence)) {
+            if(notifyPacket(*p)) {
+                const uint32_t seq=get32(p->bytes+8);
+                sentSequence=seq;if(seq>highestSent)highestSent=seq;lastSend=now;
+            }
         }
     }
     delay(2);

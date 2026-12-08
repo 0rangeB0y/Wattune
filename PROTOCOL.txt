@@ -29,7 +29,7 @@ Control: 10 bytes, version02, operation, stream uint32LE, argument uint32LE.
 START/STRESS require inactive, empty buffer. Malformed commands are ignored.
 The production image accepts only v2 controls; update the phone app first.
 
-Eight notifications may be unacknowledged. The phone flushes durable batches
+Up to 32 notifications may be unacknowledged. The phone flushes durable batches
 before cumulative ACK. Replay is deduplicated against the last4096 samples;
 the adapter buffer is2048. Gaps indicate lost readings, never filled values.
 Status is sent before data on START/RESUME and periodically. STOP completion
@@ -118,3 +118,16 @@ The phone records RPM/speed only; UDS remains available through desktop USB.
 Future work: phone ECU identity and capability discovery,
 UDS packet schema, measured live wireless throughput,
 pairing reset workflow, low-power vehicle behavior, automatic private sync.
+
+Bluetooth throughput recovery (2026-12-07)
+The first 200/s USB-only iPhone stress test received 6328 of 9031 generated
+readings across all 62 channels, with 2703 missing (29.93%). Stop, save and
+automatic Drive import worked; this was NOT a lossless throughput pass.
+The adapter now requests 15-30 ms connection events with zero slave latency,
+pipelines up to 32 readings, and advances its send position only after BLE
+stack acceptance. Samples are still retained until durable phone ACKs.
+WATTUNE? reports negotiated timing and accepted/failed notification counts.
+The 20-byte wire v2 protocol and existing iPhone ACK batching are unchanged.
+The 200/s and 400/s simulation still run at their selected rate: no hidden
+rate reduction or enlarged recording buffer masks a slow link. Retesting
+on the phone is required; the scheduler bench test cannot prove radio speed.
