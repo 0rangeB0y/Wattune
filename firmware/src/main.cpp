@@ -1,4 +1,4 @@
-// BLE transport proof only. This image contains no CAN driver or vehicle requests.
+// Wattune A0: coordinated USB diagnostics and encrypted BLE recording.
 #include <Arduino.h>
 #include <BLEDevice.h>
 #include <BLEServer.h>
@@ -7,8 +7,12 @@
 #include <Preferences.h>
 #include "wire.h"
 
-#if !WATTUNE_DEMO_ONLY
-#error "Only the CAN-disabled demo image is implemented and reviewed."
+#include "gateway.h"
+#if WATTUNE_BENCH
+#include "bench_ecu.h"
+#include "gateway_tests.h"
+#else
+#include <driver/twai.h>
 #endif
 
 using namespace Wattune;
@@ -24,6 +28,69 @@ uint32_t passkey, stream, sequence=0, epoch=0, lastSample=0, lastSend=0;
 uint32_t lastStatus=0, lastContact=0, sentSequence=0;
 bool active=false, statusPending=false;
 
+#if WATTUNE_BENCH
+constexpr uint8_t sourceFlag=1;
+BenchECU bench;
+#else
+constexpr uint8_t sourceFlag=0;
+bool canReady=false;
+#endif
+bool hostFrame(void*, const Frame& f) {
+    Serial.printf("%lu - 7e8 S 0 8", (unsigned long)micros());
+    for(auto b:f.b)Serial.printf(" %x", b);
+    Serial.print("\r\n"); return true;
+}
+bool ecuFrame(void*, const Frame& f) {
+#if WATTUNE_BENCH
+    bench.input(f,millis()); return true;
+#else
+    if(!canReady)return false;
+    twai_status_info_t status;
+    if(twai_get_status_info(&status)!=ESP_OK || status.state!=TWAI_STATE_RUNNING)return false;
+    twai_message_t message{}; message.identifier=0x7e0; message.data_length_code=8;
+    message.ss=1; // no unbounded hardware retransmission if ECU is absent
+    memcpy(message.data,f.b,8);
+    return twai_transmit(&message,0)==ESP_OK;
+#endif
+}
+void vehicleSample(void*, uint8_t pid,uint16_t value,uint32_t now) {
+    if(!active)return;
+    samples.push(packet(1,sourceFlag,stream,++sequence,now-epoch,pid,value));
+}
+Gateway gateway(hostFrame,ecuFrame,vehicleSample,nullptr);
+char serialLine[32]{}; size_t serialAt=0; bool serialOverflow=false;
+void serviceVehicle(uint32_t now) {
+    // Bound serial work per loop so BLE commands and CAN receive never starve.
+    for(unsigned i=0;i<256 && Serial.available();i++) {
+        char c=Serial.read();
+        if(c=='\r') {
+            if(!serialOverflow && serialAt==8 && memcmp(serialLine,"WATTUNE?",8)==0) {
+                Serial.printf("WATTUNE mode=%s completed=%lu timeouts=%lu rejected=%lu dropped=%lu active=%u\n",
+                    WATTUNE_BENCH?"bench":"live",(unsigned long)gateway.completed,
+                    (unsigned long)gateway.timeouts,(unsigned long)gateway.rejected,
+                    (unsigned long)samples.dropped,active);
+            }
+            Frame f;
+            if(!serialOverflow && parseUSB(serialLine,serialAt,f))gateway.usb(f,now);
+            serialAt=0; serialOverflow=false;
+        } else if(c!='\n') {
+            if(serialAt<sizeof(serialLine))serialLine[serialAt++]=c;
+            else serialOverflow=true;
+        }
+    }
+    gateway.phoneActive=active;
+#if WATTUNE_BENCH
+    bench.poll(now); Frame frame;
+    for(unsigned i=0;i<32 && bench.pop(frame);i++)gateway.can(frame,now);
+#else
+    twai_message_t message;
+    for(unsigned i=0;canReady && i<64 && twai_receive(&message,0)==ESP_OK;i++) {
+        if(message.extd || message.rtr || message.identifier!=0x7e8 || message.data_length_code!=8)continue;
+        Frame f; memcpy(f.b,message.data,8); gateway.can(f,now);
+    }
+#endif
+    gateway.poll(now,active);
+}
 uint32_t newStream() { uint32_t id; do { id=esp_random(); } while(!id); return id; }
 class ServerCallbacks : public BLEServerCallbacks {
     void onConnect(BLEServer*) override { connected=true; authenticated=false; }
@@ -53,8 +120,25 @@ void notifyPacket(const Packet& p) {
     dataCharacteristic->notify();
 }
 void setup() {
-    Serial.begin(115200);
-    Serial.println("Wattune BLE DEMO ONLY: CAN is not initialized.");
+    Serial.begin(1000000);
+#if WATTUNE_BENCH
+    delay(300);
+    unsigned checks=0; int failed=runGatewayTests(checks);
+    Serial.printf("WATTUNE BENCH SELFTEST %s checks=%u line=%d\n",failed?"FAIL":"PASS",checks,failed);
+    if(failed)while(true)delay(1000);
+    Serial.println("Wattune USB + BLE BENCH: CAN DISABLED; simulated ECU.");
+#else
+    // A0 transceiver enable pins and RX/TX confirmed from ESP32RET A0 setup.
+    pinMode(13,OUTPUT);digitalWrite(13,LOW);
+    pinMode(21,OUTPUT);digitalWrite(21,LOW);
+    twai_general_config_t general=TWAI_GENERAL_CONFIG_DEFAULT(GPIO_NUM_5,GPIO_NUM_4,TWAI_MODE_NORMAL);
+    general.tx_queue_len=4;general.rx_queue_len=64;
+    twai_timing_config_t timing=TWAI_TIMING_CONFIG_500KBITS();
+    twai_filter_config_t filter{}; filter.single_filter=true;
+    filter.acceptance_code=0x7e8u<<21; filter.acceptance_mask=~(0x7ffu<<21);
+    canReady=twai_driver_install(&general,&timing,&filter)==ESP_OK && twai_start()==ESP_OK;
+    Serial.printf("Wattune USB + BLE LIVE: CAN %s; idle until a read request or phone recording.\n",canReady?"ready":"unavailable");
+#endif
     Preferences preferences; preferences.begin("wattune-ble", false);
     passkey=preferences.getUInt("pin", 0);
     if (passkey<100000 || passkey>999999) {
@@ -64,7 +148,7 @@ void setup() {
     Serial.printf("Pairing code (keep private): %06u\n", passkey);
     stream=newStream(); epoch=millis();
     commands=xQueueCreate(16, sizeof(Command));
-    BLEDevice::init("Wattune A0 DEMO");
+    BLEDevice::init(WATTUNE_BENCH ? "Wattune A0 BENCH" : "Wattune A0");
     BLEDevice::setEncryptionLevel(ESP_BLE_SEC_ENCRYPT_MITM);
     BLEDevice::setSecurityCallbacks(new SecurityCallbacks());
     auto* security=new BLESecurity();
@@ -118,15 +202,10 @@ void loop() {
     if (active && (uint32_t(now-lastContact)>60000 || uint32_t(now-epoch)>=86400000)) {
         active=false; statusPending=true;
     }
-    if (active && uint32_t(now-lastSample)>=100) {
-        lastSample=now; ++sequence;
-        const uint8_t pid=(sequence%2) ? 0x0C : 0x0D;
-        const uint16_t value=pid==0x0C ? uint16_t((800+(sequence%100)*20)*4) : uint16_t(sequence%90);
-        samples.push(packet(1, 1, stream, sequence, now-epoch, pid, value));
-    }
+    serviceVehicle(now);
     if (connected && authenticated) {
         if (statusPending || uint32_t(now-lastStatus)>1000) {
-            notifyPacket(packet(2, 1|(active?2:0), stream, sequence, now-epoch));
+            notifyPacket(packet(2, sourceFlag|(active?2:0), stream, sequence, uint32_t(now-epoch)>86400000?86400000:now-epoch));
             statusPending=false; lastStatus=now;
         }
         const Packet* p=samples.front();

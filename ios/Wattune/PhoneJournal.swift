@@ -16,7 +16,7 @@ final class PhoneJournal {
     private(set) var lastStatus: BLEPacket?
     private(set) var demo: Bool?
     private var bytesWritten: UInt64 = 0
-    var drained: Bool { lastStatus.map { !$0.active && $0.sequence == lastSequence && count > 0 } ?? false }
+    var drained: Bool { lastStatus.map { !$0.active && $0.sequence == lastSequence } ?? false }
 
     static func prepareDirectory() throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,

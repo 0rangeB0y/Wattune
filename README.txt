@@ -1,110 +1,82 @@
-WATTUNE WIRELESS FOUNDATION — 7 December 2026
+WATTUNE USB + BLUETOOTH — 7 December 2026
 
-This is the first working OFFLINE foundation for an iPhone logger. It does
-not yet collect real car data wirelessly. Your existing Wattune Windows app,
-USB connection, A0 firmware, real recordings and ECU were not changed.
+ONE ADAPTER FIRMWARE
+The a0-combined build provides the existing Wattune desktop USB transport
+and encrypted iPhone Bluetooth logging in one image. No firmware switching
+is needed between these two Wattune clients. This is a dedicated read-only
+logger, not a general ESP32RET/GVRET adapter or ECU flashing tool.
 
-WHAT IS BUILT
-* A versioned Bluetooth packet format with adapter timestamps, stream IDs,
-  sequence numbers, explicit simulation markers, and replay acknowledgements.
-* Compilable ESP32/A0 BLE demo firmware. It generates simulated RPM and speed;
-  it contains no CAN driver, diagnostic requests or ECU write functions.
-* An iPhone SwiftUI/CoreBluetooth source project for pairing, starting/stopping,
-  local recording, reconnecting, recovering an interrupted journal, and sharing
-  saved files. Background Bluetooth and state restoration are configured.
-* A native Windows "Import Phone Recording.exe" file picker. It validates
-  phone journals and converts them to Wattune's CSV/JSONL/metadata format.
-* Offline tests and a deliberately simulated sample drive.
+PHONE: initial real-car channels are standard OBD RPM and vehicle speed.
+DESKTOP: the existing approved OBD, VW UDS and Mode 06 requests remain
+supported, including groups of up to eight UDS measurement identifiers.
+The existing desktop VIN/ECU identity checks remain in the desktop software.
+Phone readings are generic OBD; the phone does not independently verify VIN.
+Its GLI profile label must not be mistaken for verified ECU identification.
 
-WHAT WAS VERIFIED HERE
-23 Python tests pass, including timing, replay, lost samples, malformed data,
-concurrent/duplicate imports and compatibility with the existing recording list.
-All 68 existing Wattune tests pass.
-The BLE firmware compiles for the ESP32 with pinned PlatformIO dependencies.
-The compiler also checks the shared packet vector and buffer overflow/ACK rules.
-The iPhone source has NOT been compiled or run: that requires Apple's tools.
-Pairing, lock-screen behavior, CarPlay interruptions, power draw and achievable
-wireless rates remain untested. No firmware was uploaded to your A0.
+One gateway owns the physical ECU conversation at a time. USB has priority.
+The phone shares USB RPM/speed replies when available and polls in gaps.
+Phone-only polling targets one request per 100 ms, alternating RPM/speed
+(approximately 5 Hz each if the ECU responds). This is a target, not a
+measured vehicle rate. Simultaneous desktop activity can change phone rates.
+Each sample is marked with ECU-response time, not Bluetooth arrival time.
+There is no fake reading or zero substitution when the ECU does not reply.
 
-TRY THE WINDOWS IMPORTER NOW
-1. Open "Import Phone Recording.exe" in this folder.
-2. Select examples/Simulated-drive.wattune.
-3. The importer reports the sample count, missing readings and completion.
-   This example deliberately has 2 missing samples and 2 replayed packets.
-4. Simulated recordings go only into demo-imports. They cannot enter your real
-   car-dashboard/logs folder. Repeating an import does not duplicate it.
+The firmware accepts only the documented read allowlist. It blocks other
+CAN addresses, diagnostic writes, session changes, unlocking, coding,
+clearing faults, routines and flashing. Multi-frame USB requests are fully
+assembled and checked before any part reaches the car. Both ISO-TP sides
+respect flow control, sequence order, bounds and timeouts. Disconnected
+ECU reads time out; bus-off requires a power cycle rather than automatic
+unbounded retries. No reads start just because the adapter receives power:
+start a phone recording or connect/start the desktop logger explicitly.
 
-Once real wireless collection is implemented, genuine phone recordings will
-appear in Wattune > Recordings after import. The importer remembers your
-desktop app location in wattune-local.json, which is excluded from Git.
-On another computer it asks you to choose the folder containing Wattune.exe.
-The wireless project can live independently of the desktop app. No changes
-to the installed desktop Wattune EXE are needed.
-The initial import is manual file sharing; automatic home Wi-Fi sync is not
-implemented. It does not open a network listener or upload logs to a service.
+BUILD
+Use PlatformIO: pio run -d firmware -e a0-combined
+Pinned Espressif32 6.10.0, Arduino 2.0.17, ESP32 board without PSRAM.
+A0 CAN: RX4, TX5, enable pins13/21 low, 500 kbit/s, 7E0/7E8.
+USB: 1,000,000 baud, Wattune LAWICEL transmit / GVRET text receive subset.
+The local USB command WATTUNE? reports mode and counters without querying
+or changing the vehicle. Arbitrary adapter configuration is unsupported.
 
-WHEN YOU CAN BORROW A MAC
-Copy "Wattune iPhone source.zip" to the Mac and unzip it. Open
-ios/Wattune.xcodeproj in a current Xcode compatible with your iPhone's iOS.
-The minimum app target is iOS 16. There are no third-party iOS dependencies.
-Select the Wattune target > Signing & Capabilities > your Apple team. Use a
-unique bundle identifier if Apple requires one. Connect and trust your iPhone,
-enable Developer Mode if requested, select the physical phone and build/run.
-The project may need fixes identified by its first real Xcode compile.
-Do not expect a simulator to validate real Bluetooth or background recording.
-Free personal-team provisioning expires after 7 days. Borrowed Mac access
-gets us through the initial test; it does not remove renewal requirements.
+BENCH BUILD
+pio run -d firmware -e a0-bench
+This image does not initialize CAN. It runs transport/gateway assertions
+on the ESP32, then supplies a simulated ECU for desktop integration tests.
+Its BLE readings are always marked simulation. It is never a car-test image.
+Builds do not automatically upload. Keep the verified original 16 MB device
+backup private; it can contain saved wireless settings. Restoration by
+writing that backup has not been tested.
 
-Optional Mac checks from the ios folder:
-  swift test
-  xcodebuild -project Wattune.xcodeproj -scheme Wattune \
-    -sdk iphonesimulator -configuration Debug CODE_SIGNING_ALLOWED=NO build
+IPHONE UPDATE
+On the Mac, pull this repository and reopen ios/Wattune.xcodeproj. Select
+your iPhone and personal team, then Run. Updated labels distinguish real
+car readings from simulation. The updated Swift UI still needs an Xcode
+build on your Mac; Windows cannot perform that verification.
+Keep the current pairing: the adapter retains its saved passkey and bonds.
+It may still display the old cached device name briefly; the service UUID
+is unchanged. No need to pair through iPhone Settings before opening Wattune.
 
-NEXT IMPLEMENTATION MILESTONES
-1. Compile the iPhone app and fix any Apple SDK/signing issues.
-2. Arrange a separate USB-only A0 bench test. Before replacing its firmware,
-   preserve the currently working firmware/settings and a verified restore path.
-   Installing this demo would replace ESP32RET and temporarily remove the USB
-   interface used by desktop Wattune. This has NOT been done.
-3. Prove pairing, saved-before-ACK replay, locked-screen capture, force-quit,
-   app restoration, phone calls, reconnects and interrupted-file recovery.
-4. Port the existing read-only ECU identification and polling into the adapter,
-   starting with supported RPM/speed and fixed engine diagnostic addresses.
-   Verify the A0 CAN pin/power setup against its hardware before enabling it.
-5. Extend the packet schema for the verified VW UDS channels, retaining their
-   identity checks, raw data, timing and current interpretation limitations.
-6. Validate rates on the parked car and compare with USB logs before drives.
-   No ECU flashing or tuning capability is part of this infrastructure.
+FIRST CAR TEST
+After the adapter is installed and the phone app is updated:
+1. Park, ignition on, engine off. Connect A0 to the car. USB can remain
+   connected for comparison with the desktop; Bluetooth does not require it.
+2. Start a short phone recording. Expect real RPM=0 and speed=0, with samples
+   increasing. No readings means check the connection/ignition, not success.
+3. If that passes, test at idle outdoors, parking brake set, without revving.
+   Compare phone RPM with the desktop, stop/save, and inspect both logs.
+4. Test 5–10 minutes with the screen locked before a normal drive. Do not
+   operate the phone or laptop while driving. No performance run is needed.
+Real-car operation, simultaneous live USB/BLE rates, and long locked-screen
+recording remain unvalidated until those tests are completed.
 
-PRACTICAL LIMITS OF THIS PROTOTYPE
-The adapter demo keeps 512 samples in RAM: about 51 seconds at its nominal
-10 combined samples/second (5 RPM and 5 speed). These are simulation rates,
-not measured vehicle rates. Older samples are dropped on overflow and their
-sequence gaps are reported. Power loss loses the adapter's unsaved RAM buffer.
-Collection stops after 60 seconds without client contact, or after 24 hours.
-The phone commits each packet before acknowledging it. iOS can still terminate
-or suspend an app; force-quitting it can prevent automatic restoration.
-"Save as interrupted" retains the phone journal and abandons any remaining
-adapter buffer for that stream, so another recording can start later.
-Journals are limited to 64 MB. Partial final lines are rejected for recovery,
-not silently trimmed. Original phone files are never deleted by the importer.
-Wall-clock timestamps are estimates anchored to first phone status receipt;
-relative sample timing comes from the adapter, not delayed BLE arrival.
-These two-channel imports do not automatically become performance baselines
-and do not prove vehicle identity or tune safety.
-
-DEVELOPER BUILD NOTES
-Run Python tests from the wireless project folder:
-  python -m unittest discover -s tests -v
-The optional desktop integration test uses the desktop location in
-wattune-local.json, or a sibling car-dashboard folder. It is skipped when
-that separate source project is unavailable. The other tests are standalone.
-Firmware: platformio run --project-dir firmware
-No upload target is included in this guide. The build does not touch hardware.
-On Windows use a short PlatformIO cache path to avoid long-path extraction
-errors. This workspace used Documents/Codex/work/wattune-pio.
-Protocol details are in PROTOCOL.txt. Validation details are in validation.json.
-
-The firmware uses the pinned Arduino-ESP32 and ESP32 BLE libraries supplied
-by PlatformIO. Their license files remain in the downloaded framework cache;
-review redistribution obligations before distributing compiled firmware.
+RECORDINGS AND LIMITS
+Use Share in the iPhone app, transfer the .wattune file to Windows, and open
+Import Phone Recording.exe. Real files go into the existing desktop history;
+simulated files are isolated in demo-imports. Importing the same file twice
+is safe. Sync is manual; no automatic cloud or home Wi-Fi upload exists.
+512 samples are buffered in adapter RAM. Overflow is reported through
+sequence gaps. Power loss loses unsent RAM readings. Collection stops after
+60 seconds without phone contact, or 24 hours per stream. The phone commits
+each packet before ACK. iOS can still suspend/terminate an app; force-quitting
+can prevent restoration. Journals are limited to 64 MB. Empty recordings
+contain no vehicle data and cannot be imported as drives.

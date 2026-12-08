@@ -3,7 +3,7 @@ import CoreBluetooth
 import Combine
 
 final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeripheralDelegate {
-    @Published var message = "Bluetooth logger prototype. No car measurements yet."
+    @Published var message = "Connect the Wattune adapter to record RPM and speed."
     @Published var devices = [CBPeripheral]()
     @Published var connectionStatus = "Bluetooth disconnected"
     @Published var ready = false
@@ -156,7 +156,7 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
                 send(5, stream: journal.stream)
             }
             self.journal = nil; recording = false; stopping = false; refreshFiles()
-            message = interrupted ? "Saved as interrupted. Missing data has not been filled in." : "Saved on your iPhone. Share the file to your laptop when convenient."
+            message = journal.count == 0 ? "No measurements received. The empty session was saved; check the car connection and ignition before retrying." : (interrupted ? "Saved as interrupted. Missing data has not been filled in." : "Saved on your iPhone. Share the file to your laptop when convenient.")
         } catch { message = "Could not finish saving: \(error.localizedDescription)" }
     }
     private func send(_ op: UInt8, stream: UInt32, sequence: UInt32 = 0) {
@@ -252,7 +252,7 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
             simulated = packet.demo
             if packet.kind == 2 { adapterActive = packet.active }
             guard let journal = journal else {
-                if packet.kind == 2 { message = packet.active ? "Adapter has an existing stream. Recover its recording before starting another." : "Adapter ready. This firmware produces simulated RPM and speed only." }
+                if packet.kind == 2 { message = packet.active ? "Adapter has an existing stream. Recover its recording before starting another." : (packet.demo ? "Adapter ready. This firmware produces simulated RPM and speed only." : "Adapter ready for car readings. Start recording with the car parked for the first test.") }
                 return
             }
             // Ignore a status already queued before START. The requested stream
@@ -268,6 +268,9 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
                     samples = journal.count; missing = journal.missing; lastReading = Date()
                     message = "\(packet.demo ? "SIMULATION — " : "")Recording locally. \(missing) missing samples detected."
                 }
+            }
+            if packet.kind == 2 && packet.active && samples == 0 {
+                message = packet.demo ? "Waiting for simulated readings…" : "Waiting for ECU readings. Check the car connection and ignition."
             }
             if journal.drained { finish(interrupted: !stopping) }
         } catch {

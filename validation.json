@@ -1,71 +1,110 @@
 {
   "date": "2026-12-07",
-  "stage": "offline wireless foundation; no vehicle backend in firmware",
+  "stage": "combined USB/BLE built; bench verified; first car test pending",
+  "firmware": {
+    "platform": "espressif32@6.10.0",
+    "builds": {
+      "a0-bench": {
+        "sha256": "80d78b5acbaa50a679daf4ee796511c705613bc06bc20ce1f9db66c6ae4ed922",
+        "bytes": 1145888
+      },
+      "a0-combined": {
+        "sha256": "b1c0201644b0a578a99fe544a55c3b4d377143f3638e5e7d8931f767628d81ce",
+        "bytes": 1149616
+      }
+    },
+    "on_device_assertions_passed": 301,
+    "desktop_transport_bench": {
+      "source": "CAN-disabled simulated ECU on actual A0, existing desktop transport unmodified",
+      "results": [
+        {
+          "test": "100 alternating RPM/speed reads",
+          "seconds": 1.312
+        },
+        {
+          "test": "multi-frame VIN response",
+          "passed": true
+        },
+        {
+          "test": "1 grouped UDS identifiers",
+          "passed": true
+        },
+        {
+          "test": "3 grouped UDS identifiers",
+          "passed": true
+        },
+        {
+          "test": "4 grouped UDS identifiers",
+          "passed": true
+        },
+        {
+          "test": "8 grouped UDS identifiers",
+          "passed": true
+        },
+        {
+          "test": "multi-frame Mode 06 response",
+          "passed": true
+        },
+        {
+          "test": "10 ms host flow control",
+          "passed": true
+        },
+        {
+          "test": "gateway status",
+          "value": "WATTUNE mode=bench completed=209 timeouts=0 rejected=0 dropped=0 active=0"
+        }
+      ]
+    },
+    "live_vehicle_validated": false,
+    "restore_backup_write_tested": false,
+    "installed": "a0-combined",
+    "flash_hashes_verified": true,
+    "boot_verified": true,
+    "idle_and_ble_advertisement_check": {
+      "local_status": "WATTUNE mode=live completed=0 timeouts=0 rejected=0 dropped=0 active=0",
+      "advertisements": [
+        {
+          "name": "Wattune A0",
+          "service_uuids": [
+            "7bc01000-96ce-4cce-a5a0-8d567b11e001"
+          ],
+          "rssi": -39
+        }
+      ],
+      "vehicle_requests_completed": 0
+    },
+    "source_sha256": {
+      "include/bench_ecu.h": "bf5120aacf49064977091516646c343eed5df99eeb7a8306bd075a8f3e544de8",
+      "include/gateway.h": "073932a77cd4f23dbb7ad0016eb6591d8569edc4071a3f7276d618eb4bac7604",
+      "include/gateway_tests.h": "3ccc22d40dde72b31b517ab4d00b8cecd149b693c90c1212d34b6125048cdfeb",
+      "include/isotp.h": "56a6417ec9a032ac9965e5dc168352dd1f5515b932c11d3d138d702faa9cb38a",
+      "include/read_allowlist.h": "0b3a7493b9338004f1b862f7b7d863415928d8da161096d9a828e4fcfc50bb0b",
+      "include/wire.h": "0826145921fa033fdd6bedfd6272b21c445ad5b252dada857dabe8cb352f5d2f",
+      "src/main.cpp": "04b18e8c029b52eba1e19ae64f0b96f2bcda6c499ef8c4028867b4c91bbad89a",
+      "src/wire_checks.cpp": "87816cf29d8dc1bdeca7874faddc5d7fa1da22b135843edb5924b493877bfe1b"
+    }
+  },
+  "ios": {
+    "prior_demo_app_tested_on_iphone": true,
+    "short_screen_lock_trials": "3 complete files; no missing or duplicate samples",
+    "updated_source_compiled": false,
+    "requires": "Pull updated source and Run in Xcode on Mac"
+  },
   "python_wireless_tests": {
     "passed": 23,
     "failed": 0
   },
-  "existing_wattune_tests": {
-    "passed": 68,
-    "failed": 0
-  },
-  "firmware": {
-    "compiled": true,
-    "uploaded": false,
-    "vehicle_io": false,
-    "platform": "espressif32@6.10.0",
-    "environment": "a0-demo",
-    "ram_bytes": 49388,
-    "flash_bytes": 1132189,
-    "compiler_assertions": [
-      "packet golden vector",
-      "ring overflow, replay and ACK ordering"
-    ],
-    "binary_sha256": "18ec50568ca642c27ce63273a920c2a1bda23351b3e25ddd9ac87828c1f60a92"
-  },
-  "ios": {
-    "source_project_created": true,
-    "project_plists_valid": true,
-    "compiled": false,
-    "swift_tests_run": false,
-    "hardware_tested": false,
-    "reason": "Xcode and a real iPhone required; first compile may identify SDK issues"
-  },
-  "windows_importer": {
-    "compiled": true,
-    "exe_sha256": "bcbfcf566c81dbed6d454e07ad35b977be094c10c4bef791d418953720c51f82",
-    "gui_components_normal_user": {
-      "tk_version": "8.6.13",
-      "file_picker_loaded": true
-    },
-    "visual_file_picker_test": "not completed: no targetable dialog exposed to UI tool",
-    "sample_validation": {
-      "demo": true,
-      "complete": true,
-      "missing": 2,
-      "duplicates": 2,
-      "sha256": "269b0ac67145d4d854115c999d637f4de492241bdc331de5f6728c25858d4755",
-      "samples": 298
-    }
-  },
-  "iphone_source_zip_sha256": "df33d50f80c593332cd416f1435743a2aa57eebfb73fcdc62985e9fceef3259f",
-  "simulation_import": {
-    "samples": 298,
-    "missing": 2,
-    "duplicates": 2,
-    "destination": "demo-imports only",
-    "real_drive_history_modified": false
-  },
-  "live_connection_used": false,
-  "a0_firmware_changed": false,
   "ecu_changed": false,
+  "phone_channels": [
+    "rpm",
+    "speed"
+  ],
+  "desktop_channels": "Existing OBD/UDS/Mode06 read allowlist",
   "remaining": [
-    "Compile/sign iPhone app",
-    "USB-only BLE bench test with restore path",
-    "Validate pairing, locked screen and reconnection",
-    "Implement read-only vehicle acquisition",
-    "Extend to VW UDS channels",
-    "Validate live rates",
-    "Optional private Wi-Fi sync"
+    "First parked car test",
+    "Simultaneous live USB/BLE rate validation",
+    "5\u201310 minute screen-lock test",
+    "Other VW channels in BLE schema",
+    "Automatic private sync"
   ]
 }

@@ -13,11 +13,11 @@ struct LoggerView: View {
         NavigationStack {
             List {
                 Section {
-                    Label("Wireless prototype · simulation only", systemImage: "testtube.2")
+                    Label(logger.simulated ? "Wireless prototype · simulation" : "Wireless car logger · RPM and speed", systemImage: logger.simulated ? "testtube.2" : "car")
                         .foregroundStyle(.orange)
                     Text("Jetta GLI · RPM and speed first").font(.headline)
                     Text(logger.message).font(.callout)
-                    Text("Real vehicle logging and locked-screen reliability have not been validated.")
+                    Text("First car test: parked. Phone logging currently records RPM and speed; the desktop retains its other channels.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Section("Adapter") {
@@ -35,12 +35,12 @@ struct LoggerView: View {
                         Text("Use interrupted save if the adapter cannot reconnect. Buffered readings may be missing.")
                             .font(.caption).foregroundStyle(.secondary)
                     } else {
-                        Button("Start simulation recording") { logger.start(label: label) }.disabled(!logger.ready)
+                        Button(logger.simulated ? "Start simulation recording" : "Start car recording") { logger.start(label: label) }.disabled(!logger.ready)
                     }
                     LabeledContent("Saved samples", value: "\(logger.samples)")
                     LabeledContent("Missing samples", value: "\(logger.missing)")
                 }
-                Section("Last received · simulated values") {
+                Section(logger.simulated ? "Last received · simulated values" : "Last received · car measurements") {
                     LabeledContent("Engine speed", value: logger.rpm.map { String(format: "%.0f rpm", $0) } ?? "—")
                     LabeledContent("Vehicle speed", value: logger.speed.map { String(format: "%.0f km/h", $0) } ?? "—")
                     if let date = logger.lastReading { Text("Received \(date, style: .relative) ago").font(.caption) }

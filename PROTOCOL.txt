@@ -40,7 +40,7 @@ Pairing behavior and reconnect security require physical iPhone verification.
 The adapter sends status before queued samples after START/RESUME, then once
 a second. One sample awaits an ACK; retransmit after 500 ms if necessary.
 Phone journal write and synchronize must finish before ACK. On overflow the
-oldest buffered sample is dropped: later sequences expose the loss. The demo
+oldest buffered sample is dropped: later sequences expose the loss. The adapter
 buffer is 512 samples; neither reboot recovery nor unlimited logging is claimed.
 Status packets are not ACKed. STOP completion requires a stopped status whose
 produced sequence equals the phone's last durable sample. Gaps may still exist
@@ -69,6 +69,10 @@ Simulation imports require an explicitly separate demo-imports directory.
 The desktop file library is published atomically with metadata last, under
 an OS import lock. Existing drive files and performance settings are untouched.
 
-Future work: ECU identity and capability discovery, CAN/ISO-TP read polling,
-UDS packet schema, read-only request allowlists, measured wireless throughput,
+Implemented: combined USB/BLE CAN/ISO-TP read polling and fixed read allowlists.
+Live build uses DEMO=0; bench build uses DEMO=1. Wire v1 is unchanged.
+The phone records RPM/speed only; UDS remains available through desktop USB.
+
+Future work: phone ECU identity and capability discovery,
+UDS packet schema, measured live wireless throughput,
 pairing reset workflow, low-power vehicle behavior, automatic private sync.
