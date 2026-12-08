@@ -1,3 +1,23 @@
+CURRENT CONFIGURATION (2026-12-07)
+The repository now includes Wattune's public Google iOS client ID. The Google
+project and Drive API are configured, and the owner's account is a test user.
+For that account, skip creating another Google project/client and skip the
+client-ID command below. On the Mac, pull the latest repository, open
+Wattune.xcodeproj, select your personal team and iPhone, and Run. Keep the
+Bundle Identifier com.wattune.phoneprototype to match this Google client.
+If an older GoogleDrive.local.xcconfig exists, it overrides these defaults.
+No Google password, access token, refresh token or client secret is in Git.
+
+Windows Drive for desktop is installed and connected. Automatic imports are
+enabled at Windows sign-in, watching G:\My Drive\Wattune Logs. The phone app
+will create that folder during its first upload. Until then, the watcher
+reports that its folder is unavailable; it checks again automatically.
+After the first upload, make Wattune Logs available offline in File Explorer.
+The Google project is in Testing, so Google sign-in may need renewing after
+seven days. Live iPhone upload and an Xcode build still need validation.
+
+The general setup instructions below are for a different Google client or a
+fresh installation. The iPhone connection and validation steps still apply.
 WATTUNE — GOOGLE DRIVE AUTOMATIC LOG FLOW
 
 Implemented in source; account connection and end-to-end iPhone upload still
