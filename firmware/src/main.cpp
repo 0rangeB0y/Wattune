@@ -50,6 +50,17 @@ bool active=false, statusPending=false, streamSimulation=false;
 uint32_t highestSent=0, lastProgress=0;
 uint16_t simulationRate=200;
 
+void updateStatusLED(uint32_t now) {
+    // Update only on color transitions; blinking never delays CAN/BLE service.
+    // Bonding is persistent. The indicator describes the current secure link,
+    // not whether a pairing key is stored or whether the ECU has been verified.
+    const uint8_t color=connected && authenticated?2:(now%2000<700?1:0);
+    static uint8_t previous=255;
+    if(color==previous)return;
+    previous=color;
+    neopixelWrite(2,0,color==2?12:0,color==1?12:0);
+}
+
 #if WATTUNE_BENCH
 constexpr uint8_t sourceFlag=1;
 BenchECU bench;
@@ -209,7 +220,7 @@ bool notifyBytes(const uint8_t* bytes,size_t length) {
 bool notifyPacket(const Packet& p) { return notifyBytes(p.bytes,packetSize); }
 void setup() {
     Serial.begin(1000000);
-    neopixelWrite(2,0,12,0); // A0 WS2812B: dim green means powered, not ECU verified.
+    updateStatusLED(0); // Start blue while waiting for the phone's secure link.
 #if WATTUNE_BENCH
     delay(300);
     unsigned checks=0; int failed=runGatewayTests(checks);
@@ -272,6 +283,7 @@ void setup() {
 }
 void loop() {
     uint32_t now=millis();
+    updateStatusLED(now);
     if (needsAdvertising) { needsAdvertising=false; BLEDevice::startAdvertising(); }
     Command command;
     while (xQueueReceive(commands, &command, 0)==pdTRUE) {

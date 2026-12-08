@@ -1,3 +1,10 @@
+A0 BLUETOOTH STATUS LED
+Slow dim blue blink: powered, waiting for a secure phone connection.
+Steady dim green: current Bluetooth connection is authenticated.
+Blue timing: 0.7 seconds on, 1.3 seconds off. The timing is nonblocking;
+CAN/BLE processing continues normally, and LED writes occur only when the
+color changes. Stored pairing keys are unchanged. No iPhone rebuild needed.
+
 WATTUNE 0.3.3 - ORDERED LOSSLESS BIT PACKING
 Readings use stable channel-slot order and a hierarchical presence bitmap.
 There are 128 reserved measurement slots. No per-reading channel ID is sent
@@ -57,7 +64,9 @@ The A0 control characteristic still requires encrypted MITM-protected writes.
 A successful write that passed that GATT permission now confirms the current
 secured connection instead of being discarded by a stale application flag.
 USB WATTUNE? includes Bluetooth/authentication/subscription/command counters.
-The dim green A0 LED means power only; it does not verify ECU communication.
+The A0 LED blinks dim blue while waiting for a secure Bluetooth connection,
+then stays dim green when that connection is established. Neither color
+confirms ECU communication or recording. A saved pairing alone is not a connection.
 
 The iPhone waits for an actual status packet before enabling Record. It labels
 an unconfirmed connection as awaiting status, not simulation. Missing status
