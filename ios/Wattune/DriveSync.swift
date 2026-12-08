@@ -54,6 +54,16 @@ final class DriveSync: NSObject, ObservableObject, URLSessionDataDelegate {
     private var timer: Timer?
     private let directory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Wattune Drive", isDirectory: true)
     private var ledgerURL: URL { directory.appendingPathComponent("queue.json") }
+    func uploadLabel(for filename: String) -> String {
+        guard let owner = owner,
+              let job = ledger.jobs.first(where: { $0.filename == filename && $0.owner == owner }) else {
+            return "On this iPhone"
+        }
+        if job.uploaded { return "Uploaded and verified" }
+        if !ledger.enabled { return "Uploads paused" }
+        if job.error != nil { return "Upload needs attention" }
+        return "Waiting to upload"
+    }
     var configured: Bool {
         let id = Bundle.main.object(forInfoDictionaryKey: "GIDClientID") as? String ?? ""
         return id.hasSuffix(".apps.googleusercontent.com") && !id.contains("$(")
@@ -376,22 +386,77 @@ struct CoverageReport: Decodable {
 @MainActor
 struct CoveragePanel: View {
     @ObservedObject var drive = DriveSync.shared
+    private func analysisDate(_ value: String) -> String {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        var date = formatter.date(from: value)
+        if date == nil {
+            formatter.formatOptions = [.withInternetDateTime]
+            date = formatter.date(from: value)
+        }
+        return date?.formatted(date: .abbreviated, time: .shortened) ?? "Time unavailable"
+    }
     var body: some View {
-        Section("Baseline coverage · review when parked") {
-            Text(drive.coverageStatus).font(.caption)
+        Group {
             if let report = drive.coverage {
-                Text("Unitronic baseline · \(report.accepted_recordings) accepted segments, \(report.excluded_recordings) excluded").font(.caption)
-                Text("Analyzed: \(report.generated_utc)").font(.caption).foregroundStyle(.secondary)
-                ForEach(report.items) { item in
-                    VStack(alignment: .leading) {
-                        Text(item.label)
-                        Text(String(format: "%.1f / %.1f min · %.1f min remaining", item.achieved_minutes, item.target_minutes, max(0, item.target_minutes-item.achieved_minutes))).font(.caption)
-                        Text(item.detail).font(.caption).foregroundStyle(.secondary)
+                Section {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Label("Unitronic baseline", systemImage: "chart.bar.xaxis").font(.headline)
+                        Text("Jetta GLI").foregroundStyle(.secondary)
+                        Text("Last analyzed \(analysisDate(report.generated_utc))").font(.caption).foregroundStyle(.secondary)
+                    }.padding(.vertical, 4)
+                }
+                Section("Driving coverage") {
+                    ForEach(report.items) { item in
+                        DisclosureGroup {
+                            Text(item.detail).font(.callout).foregroundStyle(.secondary)
+                        } label: {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text(item.label).font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
+                                if item.target_minutes > 0 {
+                                    ProgressView(value: min(item.achieved_minutes, item.target_minutes), total: item.target_minutes)
+                                        .tint(.teal)
+                                        .accessibilityLabel(item.label)
+                                        .accessibilityValue(String(format: "%.1f of %.1f minutes collected", item.achieved_minutes, item.target_minutes))
+                                    HStack {
+                                        Text(String(format: "%.1f / %.1f min", item.achieved_minutes, item.target_minutes))
+                                        Spacer()
+                                        Text(item.achieved_minutes >= item.target_minutes ? "Target collected" : String(format: "%.0f min remaining", ceil(item.target_minutes - item.achieved_minutes)))
+                                    }.font(.caption).foregroundStyle(.secondary)
+                                } else {
+                                    Text("Needs review").font(.caption).foregroundStyle(.secondary)
+                                }
+                            }.padding(.vertical, 5)
+                        }
                     }
                 }
-                ForEach(Array(report.review_notes.prefix(12).enumerated()), id: \.offset) { _, note in Text(note).font(.caption) }
+                Section {
+                    DisclosureGroup("What still needs review") {
+                        ForEach(Array(report.review_notes.enumerated()), id: \.offset) { _, note in
+                            Text(note).font(.callout).foregroundStyle(.secondary)
+                        }
+                    }
+                    DisclosureGroup("Analysis details") {
+                        LabeledContent("Recordings included", value: String(report.accepted_recordings))
+                        LabeledContent("Recordings excluded", value: String(report.excluded_recordings))
+                        Text("Simulations, incomplete recordings and other unsuitable files may be excluded.").font(.caption).foregroundStyle(.secondary)
+                        Text(drive.coverageStatus).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            } else {
+                Section {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Image(systemName: "chart.bar.doc.horizontal").font(.largeTitle).foregroundStyle(.teal)
+                        Text("Your driving checklist").font(.headline)
+                        Text(drive.account.isEmpty ? "Connect Google Drive in Settings, then upload a recording to begin." : "After a recording uploads, your Windows laptop will analyze it and send your checklist here.")
+                            .font(.callout).foregroundStyle(.secondary)
+                        Text("Keep the laptop awake with Google Drive running.").font(.caption).foregroundStyle(.secondary)
+                    }.padding(.vertical, 12)
+                }
             }
-            Text("Coverage is a collection plan, not tune approval. Reports update after uploads reach the awake laptop. Network availability and iOS scheduling can delay updates. Never perform a maneuver just to fill a checklist while driving.").font(.caption).foregroundStyle(.secondary)
+            Section {
+                Text("Review this checklist when parked. Collection targets help build useful data; reaching them does not approve a tune.").font(.caption).foregroundStyle(.secondary)
+            }
         }
     }
 }
@@ -408,23 +473,43 @@ final class WattuneAppDelegate: NSObject, UIApplicationDelegate {
 @MainActor
 struct DriveSyncPanel: View {
     @ObservedObject var drive = DriveSync.shared
+    @State private var confirmDisconnect = false
     var body: some View {
-        Section("Automatic Google Drive uploads") {
-            Text(drive.status).font(.callout)
+        Section {
             if !drive.configured {
-                Text("One-time setup: follow GOOGLE_DRIVE_SETUP.txt on your Mac, then rebuild the app.").font(.caption)
+                Label("Drive setup needed", systemImage: "icloud.slash")
+                Text("Complete the one-time Google Drive setup on your Mac, then rebuild Wattune.").font(.callout).foregroundStyle(.secondary)
+                DisclosureGroup("Setup instructions") {
+                    Text("Open GOOGLE_DRIVE_SETUP.txt in the Wattune project on your Mac.").font(.caption)
+                }
             } else if drive.account.isEmpty {
-                Button("Connect Google Drive & upload saved logs") { drive.connect() }
+                Button { drive.connect() } label: {
+                    Label("Connect Google Drive", systemImage: "icloud.and.arrow.up")
+                }
+                Text("Connect to automatically upload saved recordings and receive your coverage checklist.").font(.caption).foregroundStyle(.secondary)
             } else {
-                Text(drive.account).font(.caption)
+                Label(drive.account, systemImage: "person.crop.circle").font(.subheadline)
                 Toggle("Automatic uploads", isOn: Binding(get: { drive.automatic }, set: { drive.setAutomatic($0) }))
                 Toggle("Automatic uploads on cellular data", isOn: Binding(get: { drive.cellular }, set: { drive.setCellular($0) })).disabled(!drive.automatic)
-                LabeledContent("Waiting to upload", value: String(drive.pending))
-                LabeledContent("Verified uploads", value: String(drive.completed))
-                Button("Retry uploads now") { drive.retry() }
-                Button("Disconnect Google Drive") { drive.disconnect() }
+                DisclosureGroup("Upload status & help") {
+                    Text(drive.status).font(.callout)
+                    LabeledContent("Waiting to upload", value: String(drive.pending))
+                    LabeledContent("Verified uploads", value: String(drive.completed))
+                    Button("Retry uploads") { drive.retry() }.disabled(!drive.automatic)
+                    Text("Uploads begin after a recording saves. Network availability and iPhone background scheduling can delay them.").font(.caption).foregroundStyle(.secondary)
+                }
+                Button("Disconnect account", role: .destructive) { confirmDisconnect = true }
+                    .confirmationDialog("Disconnect Google Drive?", isPresented: $confirmDisconnect, titleVisibility: .visible) {
+                        Button("Disconnect", role: .destructive) { drive.disconnect() }
+                        Button("Cancel", role: .cancel) { }
+                    } message: {
+                        Text("Automatic uploads will pause. Recordings on your iPhone and Google Drive will stay saved.")
+                    }
             }
-            Text("Uploads finished real and simulation recordings to your private Wattune Logs folder. Local copies stay on this iPhone. iOS may delay transfers; reopen Wattune after force-quitting it or if sign-in needs attention.").font(.caption).foregroundStyle(.secondary)
+        } header: {
+            Text("Google Drive")
+        } footer: {
+            Text("Your recordings stay on this iPhone after upload. Cellular uploads use your mobile data plan.")
         }
     }
 }

@@ -1,0 +1,43 @@
+Wattune 0.5.0 - interface guide and phone checks
+
+Dashboard: connection and recording status, Start / Stop & save, key readings.
+View all opens searchable measurements. Recording details opens diagnostics.
+Use Reconnect adapter if an active recording loses its Bluetooth link. Recovery
+options > Save available data asks before marking a recording interrupted.
+
+Recordings: newest first by recording date, not by filename. Search names/dates;
+filter car drives, simulations or files needing upload. The list shows 30 groups
+at a time. Segments sharing a saved drive ID are grouped. Open a segment to share
+its original file. Existing files are not renamed, rewritten or deleted.
+Source is determined from saved packet flags. Unknown/truncated files remain
+accessible for recovery. A stopped footer is not a completeness/accuracy verdict.
+Catalog reads are bounded and run off the main thread, with cancellation when
+superseded. Older recordings without drive IDs remain individual entries.
+
+Coverage: progress bars, time remaining, local last-analysis time. Expand each
+item for its definition, or What still needs review for qualifications. These
+are collection targets, not a safe-to-tune score.
+
+Settings: adapter, continuous recording, Google Drive, cellular upload switch.
+Advanced contains delivery diagnostics and simulation tests. All tabs retain one
+shared logger; a recording banner links back to controls. No vehicle requests,
+recording formats, sampling settings or firmware change for this UI release.
+
+Mac/iPhone verification still needed (Windows has no Xcode/SwiftUI runtime):
+1. Run cd ios; swift test; build/run Wattune in Xcode. Confirm version 0.5.0.
+2. Check all tabs in light/dark appearance and larger accessibility text sizes.
+3. Connect the adapter. Start a simulation with the car unplugged. Switch tabs;
+   confirm the banner stays visible and Controls returns to Stop & save.
+4. Check stale/missing values, interrupted connection, Reconnect, timeout recovery
+   confirmation and rollover cancellation. Never substitute zero for missing data.
+5. Verify existing recording dates/names, simulation filter, grouped segments,
+   search, show-more, individual sharing and upload badges. No log deletion.
+6. Verify both upload toggles remain adjacent in Settings, the saved cellular
+   preference persists, and Coverage matches the latest laptop report.
+7. Regression-check screen-locked recording and automatic rollover before driving.
+
+Windows verification: all Swift source passes syntax parsing; Xcode source list
+and plist registration checked; catalog fixture packets decode with the existing
+Python wire decoder. Seven catalog tests were added for date order, classification,
+malformed files, bounded reads, grouping, truncation and empty directories. They
+require swift test on the Mac; syntax parsing is not an iOS build or visual test.

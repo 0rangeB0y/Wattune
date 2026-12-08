@@ -11,7 +11,7 @@ struct WattuneApp: App {
         WindowGroup {
             LoggerView(logger: logger)
                 .onOpenURL { url in if DriveSync.shared.configured { _ = GIDSignIn.sharedInstance.handle(url) } }
-                .onChange(of: scenePhase) { phase in if phase == .active { DriveSync.shared.refresh() } }
+                .onChange(of: scenePhase) { phase in if phase == .active { DriveSync.shared.refresh(); logger.refreshFiles() } }
         }
     }
 }
@@ -19,109 +19,141 @@ struct WattuneApp: App {
 @MainActor
 struct LoggerView: View {
     @ObservedObject var logger: PhoneLogger
-    @State private var label = "Phone drive"
-    @State private var stressRate: UInt32 = 200
+    @State private var tab = 0
     var body: some View {
-        NavigationStack {
-            List {
-                Section {
-                    Label(!logger.adapterStatusConfirmed ? "Wireless adapter · awaiting status" : (logger.simulated ? "Wireless prototype · simulation" : "Wireless car logger · all supported channels"), systemImage: !logger.adapterStatusConfirmed ? "antenna.radiowaves.left.and.right" : (logger.simulated ? "testtube.2" : "car"))
-                        .foregroundStyle(.orange)
-                    Text("Jetta GLI · 62 defined measurements").font(.headline)
-                    Text(logger.message).font(.callout)
-                    Text("Unavailable channels stay blank. Unverified values keep their warnings. First car test: parked.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                Section("Adapter") {
-                    Button("Find Wattune adapter") { logger.scan() }.disabled(logger.recording)
-                    ForEach(logger.devices, id: \.identifier) { device in
-                        Button(device.name ?? "Wattune adapter") { logger.connect(device) }.disabled(logger.recording)
+        TabView(selection: $tab) {
+            NavigationStack { DashboardView(logger: logger) }
+                .tabItem { Label("Dashboard", systemImage: "speedometer") }.tag(0)
+            NavigationStack { RecordingLibraryView(logger: logger) }
+                .tabItem { Label("Recordings", systemImage: "tray.full") }.tag(1)
+            NavigationStack {
+                List { CoveragePanel() }.navigationTitle("Coverage")
+                    .toolbar { Button { DriveSync.shared.refresh() } label: { Image(systemName: "arrow.clockwise") }.accessibilityLabel("Check for coverage updates") }
+            }.tabItem { Label("Coverage", systemImage: "chart.bar.xaxis") }.tag(2)
+            NavigationStack { SettingsView(logger: logger) }
+                .tabItem { Label("Settings", systemImage: "gearshape") }.tag(3)
+        }.tint(.teal)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if tab != 0 && (logger.recording || logger.rolloverPending) {
+                HStack(spacing: 12) {
+                    Image(systemName: logger.simulated ? "testtube.2" : "record.circle").foregroundStyle(.orange)
+                    VStack(alignment: .leading) {
+                        Text(logger.stopping ? "Finishing recording" : (logger.rolloverPending ? "Starting next segment" : (logger.simulated ? "Simulation recording" : "Recording in progress"))).font(.subheadline.weight(.semibold))
+                        Text("Segment \(logger.segmentNumber)").font(.caption).foregroundStyle(.secondary)
                     }
-                    Text(logger.connectionStatus)
-                    Text(logger.identityStatus).font(.caption)
-                }
-                Section("Recording") {
-                    Toggle("Automatically save and continue", isOn: $logger.automaticSegments).disabled(logger.recording || logger.rolloverPending)
-                    TextField("Recording name", text: $label).disabled(logger.recording)
-                    LabeledContent("Current segment", value: String(logger.segmentNumber))
-                    if logger.rolloverPending {
-                        Text("Saved. Waiting for the adapter to start the next segment.")
-                        Button("End continuous recording") { logger.stop() }
-                    }
-                    if logger.recording {
-                        Button(logger.stopTimedOut ? "Retry stop" : (logger.stopping ? "Finishing…" : "Stop and save")) { logger.stop() }.disabled(logger.stopping && !logger.stopTimedOut)
-                        if logger.stopping && logger.automaticSegments {
-                            Button("End recording after this save") { logger.stop() }
-                        }
-                        Button("Save as interrupted") { logger.saveInterrupted() }
-                        Text("Use interrupted save if the adapter cannot reconnect. Buffered readings may be missing.")
-                            .font(.caption).foregroundStyle(.secondary)
-                    } else {
-                        Button("Record all supported car measurements") { logger.start(label: label) }.disabled(!logger.ready || logger.rolloverPending)
-                    }
-                    LabeledContent("Saved samples", value: "\(logger.samples)")
-                    LabeledContent("Missing samples", value: "\(logger.missing)")
-                }
-                Section("Recording throughput") {
-                    LabeledContent("Received readings / second", value: String(format: "%.1f", logger.receivedRate))
-                    LabeledContent("Acquired readings / second", value: String(format: "%.1f", logger.acquiredRate))
-                    LabeledContent("Recording size", value: String(format: "%.1f / 64 MB", logger.storageMB))
-                    Text("After 10% file usage, saves at a confirmed 3-second stop. Near the size limit, saves automatically with room reserved to drain the adapter, then continues. Brief gaps between segments are retained. Yellow means a segment is nearly full; you do not need to stop driving.").font(.caption).foregroundStyle(.secondary)
-                    LabeledContent("Adapter buffer", value: "\(logger.buffered) / 2048")
-                    LabeledContent("Read failures (up to 255)", value: "\(logger.readErrors)")
-                    LabeledContent("Longest receipt pause", value: String(format: "%.2f s", logger.maxReceiptGap))
-                    LabeledContent("Latest save time", value: String(format: "%.1f ms", logger.saveLatencyMs))
-                    if logger.throttled { Text("Collection slowed while the phone catches up.").foregroundStyle(.orange) }
-                    Text("Rates count individual readings across all channels. Each channel shows its own update interval.").font(.caption).foregroundStyle(.secondary)
-                }
-                if !logger.recording {
-                    Section("Simulated throughput test") {
-                        Picker("Combined readings / second", selection: $stressRate) {
-                            Text("200 / second").tag(UInt32(200))
-                            Text("400 / second").tag(UInt32(400))
-                        }
-                        Button("Test Bluetooth throughput") { logger.start(label: "SIMULATION throughput", stressRate: stressRate) }.disabled(!logger.ready)
-                        Text("Sends all 62 channels with simulated values. This test makes no phone-initiated car requests. Test with the screen locked, then export the recording for analysis.")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                }
-                Section("Measurements · \(logger.readings.count) / 62 received") {
-                    ForEach(MeasurementDefinition.all) { definition in
-                        DisclosureGroup {
-                            Text(definition.note).font(.caption)
-                            Text("Definition: \(definition.quality)").font(.caption).foregroundStyle(.secondary)
-                            if let reading = logger.readings[definition.id] {
-                                Text(String(format: "Reading age: %.2f s", logger.age(of: reading))).font(.caption)
-                                if let interval = reading.interval { Text(String(format: "Latest acquisition interval: %.3f s", interval)).font(.caption) }
-                            }
-                        } label: {
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(definition.label).font(.subheadline)
-                                if let reading = logger.readings[definition.id] {
-                                    Text(String(format: "%.3g %@", reading.value, definition.unit)).font(.headline)
-                                    if logger.age(of: reading) > max(2, definition.period * 3) {
-                                        Text("Stale reading").font(.caption).foregroundStyle(.orange)
-                                    }
-                                } else { Text("Not received").font(.caption).foregroundStyle(.secondary) }
-                                if ["unverified", "unmapped", "sensor-status-unverified"].contains(definition.quality) {
-                                    Text("Unverified interpretation — expand for details").font(.caption).foregroundStyle(.orange)
-                                }
-                            }
-                        }
-                    }
-                }
-                DriveSyncPanel()
-                CoveragePanel()
-                Section("Saved on this iPhone") {
-                    if logger.files.isEmpty { Text("Saved recordings will appear here.") }
-                    ForEach(logger.files, id: \.self) { file in
-                        ShareLink(item: file) { Label(file.lastPathComponent, systemImage: "square.and.arrow.up") }
-                    }
-                    Text("Connected Google Drive uploads saved files automatically. Share remains available for manual export.")
-                        .font(.caption).foregroundStyle(.secondary)
+                    Spacer(minLength: 4)
+                    Button("Controls") { tab = 0 }.buttonStyle(.bordered)
+                }.padding(.horizontal).padding(.vertical, 8).background(.regularMaterial)
+            }
+        }
+    }
+}
+
+@MainActor
+struct SettingsView: View {
+    @ObservedObject var logger: PhoneLogger
+    var body: some View {
+        Form {
+            Section("Car") {
+                LabeledContent("Profile", value: "Jetta GLI")
+                Text("2019 · Manual · Unitronic baseline").font(.caption).foregroundStyle(.secondary)
+                NavigationLink { AdapterView(logger: logger) } label: { Label("Adapter connection", systemImage: "antenna.radiowaves.left.and.right") }
+            }
+            Section("Recording") {
+                Toggle("Continuous recording", isOn: $logger.automaticSegments).disabled(logger.recording || logger.rolloverPending)
+                Text("Saves a segment and starts the next automatically. Change this setting before starting a recording.").font(.caption).foregroundStyle(.secondary)
+                DisclosureGroup("When are segments saved?") {
+                    Text("After the file is 10% full, three seconds at a confirmed stop allows a save. Near 64 MB, it saves automatically with space reserved for buffered data. Brief gaps between segments are retained.")
+                    Text("Yellow on the adapter means the file is nearly full. No driving action is required.")
+                }.font(.callout)
+            }
+            DriveSyncPanel()
+            Section("Advanced") {
+                NavigationLink { DiagnosticsView(logger: logger) } label: { Label("Recording diagnostics", systemImage: "waveform.path.ecg") }
+                NavigationLink { SimulationView(logger: logger) } label: { Label("Bluetooth simulation test", systemImage: "testtube.2") }
+            }
+            Section {
+                LabeledContent("Version", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—")
+                Text("Vehicle measurements are read-only. Unverified channels keep their labels; successful logging does not validate a tune.").font(.caption).foregroundStyle(.secondary)
+            }
+        }.navigationTitle("Settings")
+    }
+}
+
+@MainActor
+struct AdapterView: View {
+    @ObservedObject var logger: PhoneLogger
+    var body: some View {
+        List {
+            Section("Connection") {
+                Label(logger.connectionStatus, systemImage: "antenna.radiowaves.left.and.right")
+                Text(logger.identityStatus).font(.callout).foregroundStyle(.secondary)
+                Button(logger.recording || logger.rolloverPending ? "Reconnect adapter" : "Find adapter") { logger.scan() }
+                    .disabled((logger.recording || logger.rolloverPending) && logger.ready)
+            }
+            Section("Available adapters") {
+                if logger.devices.isEmpty { Text("Power the A0, then tap Find adapter.").foregroundStyle(.secondary) }
+                ForEach(logger.devices, id: \.identifier) { device in
+                    Button { logger.connect(device) } label: { Label(device.name ?? "Wattune adapter", systemImage: "cable.connector") }
+                        .disabled((logger.recording || logger.rolloverPending) && logger.ready)
                 }
             }
-            .navigationTitle("Wattune")
-        }
+            Section { Text(logger.message).font(.callout) }
+            Section("Indicator light") {
+                Label("Slow blue · waiting for a secure connection", systemImage: "circle.fill").foregroundStyle(.blue)
+                Label("Green · secure Bluetooth connection", systemImage: "circle.fill").foregroundStyle(.green)
+                Label("Yellow · recording file nearly full", systemImage: "circle.fill").foregroundStyle(.orange)
+                Text("Yellow requires the updated adapter firmware. A connected light does not confirm ECU identity or active recording.").font(.caption).foregroundStyle(.secondary)
+            }
+        }.navigationTitle("Adapter").navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+@MainActor
+struct DiagnosticsView: View {
+    @ObservedObject var logger: PhoneLogger
+    var body: some View {
+        Form {
+            Section("Recording") {
+                Text(logger.message).font(.callout)
+                LabeledContent("Readings recorded", value: logger.samples.formatted())
+                LabeledContent("Missing readings", value: String(logger.missing))
+                LabeledContent("File size", value: String(format: "%.1f / 64 MB", logger.storageMB))
+            }
+            Section("Delivery") {
+                LabeledContent("Received per second", value: String(format: "%.1f", logger.receivedRate))
+                LabeledContent("Acquired per second", value: String(format: "%.1f", logger.acquiredRate))
+                LabeledContent("Adapter buffer", value: "\(logger.buffered) / 2048")
+                LabeledContent("Read failures", value: "\(logger.readErrors)\(logger.readErrors == 255 ? "+" : "")")
+                LabeledContent("Longest delivery gap", value: String(format: "%.2f s", logger.maxReceiptGap))
+                LabeledContent("Latest save time", value: String(format: "%.1f ms", logger.saveLatencyMs))
+                if logger.throttled { Label("Collection slowed while the phone catches up.", systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
+                Text("Rates combine all channels. Each channel has its own update rate. Values describe the current or most recently saved segment.").font(.caption).foregroundStyle(.secondary)
+            }
+        }.navigationTitle("Diagnostics").navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+@MainActor
+struct SimulationView: View {
+    @ObservedObject var logger: PhoneLogger
+    @State private var rate: UInt32 = 200
+    var body: some View {
+        Form {
+            Section {
+                Label("Simulated data only", systemImage: "testtube.2").foregroundStyle(.orange)
+                Text("Checks Bluetooth and phone logging with generated values. These recordings are excluded from car coverage.")
+                Text("Use this with the adapter unplugged from the car.").font(.callout.weight(.medium))
+            }
+            Section("Test") {
+                Picker("Readings per second", selection: $rate) {
+                    Text("200").tag(UInt32(200)); Text("400").tag(UInt32(400))
+                }.pickerStyle(.segmented)
+                Button("Start simulation") { logger.start(label: "SIMULATION throughput", stressRate: rate) }
+                    .disabled(!logger.ready || logger.recording || logger.rolloverPending)
+                Text("The recording controls on Dashboard also stop simulations. You can lock the screen to test background collection.").font(.caption).foregroundStyle(.secondary)
+            }
+            Section("Status") { Text(logger.message).font(.callout) }
+        }.navigationTitle("Bluetooth test").navigationBarTitleDisplayMode(.inline)
     }
 }

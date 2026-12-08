@@ -78,6 +78,9 @@
 				<string>000000000000000000000005</string>
 				<string>000000000000000000000019</string>
 				<string>00000000000000000000001B</string>
+				<string>000000000000000000000021</string>
+				<string>000000000000000000000023</string>
+				<string>000000000000000000000025</string>
 			</array>
 			<key>path</key>
 			<string>Wattune</string>
@@ -165,6 +168,9 @@
 				<string>00000000000000000000000D</string>
 				<string>00000000000000000000001A</string>
 				<string>00000000000000000000001C</string>
+				<string>000000000000000000000022</string>
+				<string>000000000000000000000024</string>
+				<string>000000000000000000000026</string>
 			</array>
 			<key>runOnlyForDeploymentPostprocessing</key>
 			<integer>0</integer>
@@ -491,6 +497,60 @@
 			<string>PBXBuildFile</string>
 			<key>productRef</key>
 			<string>00000000000000000000001F</string>
+		</dict>
+		<key>000000000000000000000021</key>
+		<dict>
+			<key>isa</key>
+			<string>PBXFileReference</string>
+			<key>lastKnownFileType</key>
+			<string>sourcecode.swift</string>
+			<key>path</key>
+			<string>DashboardView.swift</string>
+			<key>sourceTree</key>
+			<string>&lt;group&gt;</string>
+		</dict>
+		<key>000000000000000000000022</key>
+		<dict>
+			<key>isa</key>
+			<string>PBXBuildFile</string>
+			<key>fileRef</key>
+			<string>000000000000000000000021</string>
+		</dict>
+		<key>000000000000000000000023</key>
+		<dict>
+			<key>isa</key>
+			<string>PBXFileReference</string>
+			<key>lastKnownFileType</key>
+			<string>sourcecode.swift</string>
+			<key>path</key>
+			<string>RecordingLibraryView.swift</string>
+			<key>sourceTree</key>
+			<string>&lt;group&gt;</string>
+		</dict>
+		<key>000000000000000000000024</key>
+		<dict>
+			<key>isa</key>
+			<string>PBXBuildFile</string>
+			<key>fileRef</key>
+			<string>000000000000000000000023</string>
+		</dict>
+		<key>000000000000000000000025</key>
+		<dict>
+			<key>isa</key>
+			<string>PBXFileReference</string>
+			<key>lastKnownFileType</key>
+			<string>sourcecode.swift</string>
+			<key>path</key>
+			<string>RecordingCatalog.swift</string>
+			<key>sourceTree</key>
+			<string>&lt;group&gt;</string>
+		</dict>
+		<key>000000000000000000000026</key>
+		<dict>
+			<key>isa</key>
+			<string>PBXBuildFile</string>
+			<key>fileRef</key>
+			<string>000000000000000000000025</string>
 		</dict>
 	</dict>
 	<key>rootObject</key>
