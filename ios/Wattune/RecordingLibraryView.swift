@@ -63,6 +63,9 @@ struct RecordingLibraryView: View {
                                     if group.source != .car { Text(group.source.rawValue).foregroundStyle(.orange) }
                                     Text(uploadSummary(group)).foregroundStyle(.secondary)
                                 }.font(.caption)
+                                if group.recordings.contains(where: { ($0.continuity?.speedGaps ?? 0) > 0 || ($0.lostPackets ?? 0) > 0 || $0.continuity?.reduced == true }) {
+                                    Label("Gaps or reduced sampling", systemImage: "waveform.path.ecg").font(.caption).foregroundStyle(.orange)
+                                }
                                 if group.recordings.contains(where: { $0.ending != .stopped }) {
                                     Label("Saved status needs review", systemImage: "exclamationmark.circle").font(.caption).foregroundStyle(.orange)
                                 }
@@ -143,6 +146,11 @@ struct RecordingDetailView: View {
                 LabeledContent("Source", value: recording.source.rawValue)
                 if let index = recording.segmentIndex { LabeledContent("Segment", value: String(index)) }
                 LabeledContent("Size", value: fileSize(recording.sizeBytes))
+                if let loss = recording.lostPackets { LabeledContent("Lost packets", value: String(loss)) }
+                if let quality = recording.continuity {
+                    LabeledContent("Speed gaps", value: quality.summary)
+                    if quality.reduced { Text("Adapter reported reduced sampling.").foregroundStyle(.orange) }
+                }
                 LabeledContent("Ending", value: recording.ending == .stopped ? "Stop recorded" : recording.ending.rawValue)
                 Text(recording.ending == .stopped ? "The file has a saved ending. Completeness and accuracy are checked by the laptop analysis." : "This file may be incomplete. Keep it available for review; do not assume every reading was saved.").font(.caption).foregroundStyle(.secondary)
             }

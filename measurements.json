@@ -1017,7 +1017,7 @@
     "factor": 1,
     "offset": 0,
     "format": "uint",
-    "period_ms": 10000,
+    "period_ms": 2000,
     "id": 54,
     "validation": {
       "status": "test-result",
@@ -1036,7 +1036,7 @@
     "factor": 1,
     "offset": 0,
     "format": "uint",
-    "period_ms": 10000,
+    "period_ms": 2000,
     "id": 55,
     "validation": {
       "status": "test-result",
@@ -1055,7 +1055,7 @@
     "factor": 1,
     "offset": 0,
     "format": "uint",
-    "period_ms": 10000,
+    "period_ms": 2000,
     "id": 56,
     "validation": {
       "status": "test-result",
@@ -1074,7 +1074,7 @@
     "factor": 1,
     "offset": 0,
     "format": "uint",
-    "period_ms": 10000,
+    "period_ms": 2000,
     "id": 57,
     "validation": {
       "status": "test-result",
@@ -1093,7 +1093,7 @@
     "factor": 1,
     "offset": 0,
     "format": "uint",
-    "period_ms": 10000,
+    "period_ms": 2000,
     "id": 58,
     "validation": {
       "status": "test-result",
@@ -1112,7 +1112,7 @@
     "factor": 1,
     "offset": 0,
     "format": "uint",
-    "period_ms": 10000,
+    "period_ms": 2000,
     "id": 59,
     "validation": {
       "status": "test-result",
@@ -1131,7 +1131,7 @@
     "factor": 1,
     "offset": 0,
     "format": "uint",
-    "period_ms": 10000,
+    "period_ms": 2000,
     "id": 60,
     "validation": {
       "status": "test-result",
@@ -1150,7 +1150,7 @@
     "factor": 1,
     "offset": 0,
     "format": "uint",
-    "period_ms": 10000,
+    "period_ms": 2000,
     "id": 61,
     "validation": {
       "status": "test-result",

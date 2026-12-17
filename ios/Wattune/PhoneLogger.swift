@@ -108,6 +108,21 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
     @Published var stopTimedOut = false
     @Published var samples = 0
     @Published var missing: UInt32 = 0
+    @Published var continuity = AcquisitionContinuity()
+    private var retryCount = 0
+    private let stopKey = "Wattune.stopIntent"
+    var speedStale: Bool {
+        guard recording, ready, !simulated, !stopping, adapterActive, samples > 0 else { return false }
+        if let speed = readings[2] { return age(of: speed) > 1 }
+        return adapterClockTick > 2000
+    }
+    var warmingUp: Bool {
+        guard recording, ready, !simulated, let rpm = readings[1], age(of: rpm) <= 1, rpm.value >= 500 else { return false }
+        return [UInt8(49), 6].contains { id in
+            guard let reading = readings[id], age(of: reading) <= (id == 49 ? 15 : 6) else { return false }
+            return reading.value < 80
+        }
+    }
     @Published var files = [URL]()
     @Published var readings = [UInt8: LiveMeasurement]()
     @Published var receivedRate = 0.0
@@ -183,6 +198,23 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
         connectionStatus = "Bluetooth setup incomplete"
         message = detail
     }
+    // Retry only transport stalls while the same recording is open. Never
+    // bypass a pairing, protocol, or storage error. Wait for disconnect before
+    // subscribing again, then replay the unacknowledged tail of this stream.
+    private func retryTransport(_ detail: String) {
+        let retry = (recording || rolloverPending) && retryCount < 3
+        failConnection(detail)
+        if retry {
+            retryCount += 1
+            wantConnection = true
+            connectionStatus = "Reconnecting to adapter"
+            message = "Bluetooth stalled. Reconnecting to recover buffered readings…"
+        }
+        if let device = peripheral {
+            if device.state != .disconnected { central.cancelPeripheralConnection(device) }
+            else if retry && central.state == .poweredOn { connect(device) }
+        }
+    }
     private func remember(_ device: CBPeripheral) {
         if !devices.contains(where: { $0.identifier == device.identifier }) { devices.append(device) }
     }
@@ -191,8 +223,8 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
         let token = attempt
         let timeout = DispatchWorkItem { [weak self, weak device] in
             guard let self = self, let device = device, self.attempt == token, !self.ready else { return }
-            self.failConnection("Connection setup timed out. Keep the adapter powered and tap Find Wattune adapter to retry.")
-            self.central.cancelPeripheralConnection(device)
+            guard self.peripheral?.identifier == device.identifier else { return }
+            self.retryTransport("Connection setup timed out. Keep the adapter powered and tap Find Wattune adapter to retry.")
         }
         connectionTimeout = timeout
         DispatchQueue.main.asyncAfter(deadline: .now() + 30, execute: timeout)
@@ -214,7 +246,23 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
         do {
             journal = try PhoneJournal.recover(); recording = journal != nil
             samples = journal?.count ?? 0; missing = journal?.missing ?? 0
-            if recording { message = "Recovered the local recording. Reconnect to resume." }
+            if let saved = journal {
+                driveID = saved.identity.driveID
+                recordingLabel = saved.identity.label
+                segmentNumber = saved.identity.segment
+                recordingStressRate = saved.identity.simulationRate
+                automaticSegments = saved.identity.continuous
+                continuity = saved.continuity
+                simulated = saved.demo ?? (recordingStressRate != nil)
+                if let intent = UserDefaults.standard.dictionary(forKey: stopKey),
+                   (intent["stream"] as? NSNumber)?.uint32Value == saved.stream {
+                    stopping = true
+                    // A restored stop may drain the old file. Never start
+                    // fresh ECU requests on the strength of a stale intent.
+                    restartAfterSave = false
+                }
+                message = "Recovered the local recording. Reconnecting to the adapter…"
+            }
         } catch { message = error.localizedDescription }
         refreshFiles()
         uiTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
@@ -232,8 +280,12 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
             start(label: recordingLabel, stressRate: recordingStressRate, continuing: true)
         }
         if let began = commandStartedAt, now - began >= 5 {
-            failConnection("A Bluetooth command stalled. The local recording is preserved. Reconnect the adapter to continue.")
-            if let peripheral = peripheral { central.cancelPeripheralConnection(peripheral) }
+            retryTransport("A Bluetooth command stalled. The local recording is preserved. Reconnect the adapter to continue.")
+            return
+        }
+        if transportReady && recording, let last = progress.lastStatusAt ?? progress.subscribedAt,
+           now - last >= 12 {
+            retryTransport("Adapter status is missing. Reconnect to collect any remaining readings.")
             return
         }
         if transportReady && !progress.fresh(at: now) {
@@ -267,7 +319,7 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
     }
     private func publishReadings() {
         displayTime = Date(); readings = latest; maxReceiptGap = measuredMaxGap; saveLatencyMs = measuredSaveLatency
-        if let journal = journal { samples = journal.count; missing = journal.missing; storageMB = journal.storageMB }
+        if let journal = journal { samples = journal.count; missing = journal.missing; storageMB = journal.storageMB; continuity = journal.continuity }
         let now = ProcessInfo.processInfo.systemUptime
         let elapsed = now - rateStart
         if elapsed >= 1 {
@@ -280,6 +332,7 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
     }
     func refreshFiles() { files = PhoneJournal.files().filter { $0.lastPathComponent != "Active.wattune" } }
     func scan() {
+        retryCount = 0
         guard central.state == .poweredOn else { message = "Enable Bluetooth in Settings."; return }
         // Scanning alone cannot find an adapter already connected to iOS:
         // a connected peripheral may no longer advertise.
@@ -343,7 +396,10 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
             restartAfterSave = false; rollingPolicy = RollingRecordingPolicy()
             lastStorageSignal = 0; lastStorageWarning = false
             let stream = UInt32.random(in: 1...UInt32.max)
-            journal = try PhoneJournal(label: label, stream: stream, driveID: driveID, segment: segmentNumber)
+            journal = try PhoneJournal(label: label, stream: stream, driveID: driveID, segment: segmentNumber,
+                                       continuous: automaticSegments, simulationRate: stressRate)
+            UserDefaults.standard.removeObject(forKey: stopKey)
+            continuity = AcquisitionContinuity(); retryCount = 0; throttled = false
             recording = true; stopping = false; samples = 0; missing = 0
             stopTimedOut = false; progress.startAt = ProcessInfo.processInfo.systemUptime; progress.stopAt = nil
             latest = [:]; readings = [:]; lastTicks = [:]; pendingACK = 0; pendingPackets = 0
@@ -362,6 +418,7 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
     private func requestStop() {
         guard let journal = journal else { return }
         stopping = true
+        UserDefaults.standard.set(["stream": NSNumber(value: journal.stream)], forKey: stopKey)
         stopTimedOut = false; progress.stopAt = ProcessInfo.processInfo.systemUptime
         if transportReady {
             send(2, stream: journal.stream)
@@ -378,6 +435,11 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
     private func finish(interrupted: Bool) {
         guard let journal = journal else { return }
         do {
+            // A restored journal may already contain the entire adapter tail
+            // even if the previous process lost its final ACK in transit.
+            if !interrupted, journal.drained, journal.lastSequence > 0 {
+                pendingACK = journal.lastSequence
+            }
             try flushACK()
             _ = try journal.finish(interrupted: interrupted, transport: [
                 "notification_count": notificationCount, "maximum_samples_per_notification": maximumFrameSamples,
@@ -397,6 +459,7 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
                 UserDefaults.standard.set(NSNumber(value: journal.lastSequence), forKey: "Wattune.finishedSequence")
             }
             publishReadings()
+            UserDefaults.standard.removeObject(forKey: stopKey)
             self.journal = nil; recording = false; stopping = false; refreshFiles()
             rolloverPending = restartAfterSave && !interrupted && automaticSegments
             restartAfterSave = false
@@ -451,7 +514,7 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
     }
     func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
         guard peripheral.identifier == self.peripheral?.identifier else { return }
-        failConnection(error?.localizedDescription ?? "Connection failed. Tap the adapter to retry.")
+        retryTransport(error?.localizedDescription ?? "Connection failed. Tap the adapter to retry.")
     }
     func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
         guard peripheral.identifier == self.peripheral?.identifier else { return }
@@ -508,7 +571,10 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
         }
         if let journal = journal {
             send(3, stream: journal.stream)
-            if stopping { send(2, stream: journal.stream) }
+            if stopping {
+                progress.stopAt = ProcessInfo.processInfo.systemUptime
+                send(2, stream: journal.stream)
+            }
         } else { send(3, stream: 0) }
     }
     func peripheral(_ peripheral: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: Error?) {
@@ -522,8 +588,8 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
         if let began = commandStartedAt { maximumCommandMs = max(maximumCommandMs, (ProcessInfo.processInfo.systemUptime - began) * 1000) }
         controlOutbox.completed(); commandStartedAt = nil
         if let error = error {
-            failConnection("Bluetooth command failed: \(error.localizedDescription). The journal is preserved.")
-            central.cancelPeripheralConnection(peripheral); return
+            retryTransport("Bluetooth command failed: \(error.localizedDescription). The journal is preserved.")
+            return
         }
         pumpControlWrites()
         checkProgress()
@@ -566,7 +632,7 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
             identityStatus = packet.demo ? "Simulation: no vehicle identity" : ["ECU software not checked", "Checking ECU software…", "ECU software matched · VIN not verified", "ECU software mismatch · VW reads disabled", "ECU software unavailable · VW reads disabled"][Int(packet.identity)]
         }
         guard let journal = journal else {
-            if packet.kind == 2 { message = packet.active ? "Adapter has an existing stream. Recover its recording before starting another." : (packet.demo ? "Adapter ready. Simulation mode is selected." : "Adapter ready. Record all supported measurements or run a simulated throughput test.") }
+            if packet.kind == 2, !rolloverPending { message = packet.active ? "Adapter has an existing stream. Recover its recording before starting another." : (packet.demo ? "Adapter ready. Simulation mode is selected." : "Adapter ready. Record all supported measurements or run a simulated throughput test.") }
             return
         }
         // Ignore a status already queued before START. The requested stream
@@ -577,6 +643,7 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
         if packet.kind == 1 {
             pendingACK = max(pendingACK, packet.sequence); pendingPackets += 1
             if added, let definition = packet.definition {
+                retryCount = 0
                 let now = ProcessInfo.processInfo.systemUptime
                 let interval = lastTicks[definition.id].map { Double(packet.tick - $0) / 1000 }
                 lastTicks[definition.id] = packet.tick
@@ -592,7 +659,7 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
             if stopping {
                 message = stopTimedOut ? "Stop not confirmed. Retry stop, or Save as interrupted." : "Stopping and saving buffered readings…"
             } else {
-                message = journal.count == 0 && packet.active ? "Waiting for supported readings. Check ignition and the adapter connection." : "\(packet.demo ? "SIMULATION — " : "")Recording locally. \(journal.missing) missing samples detected."
+                message = journal.count == 0 && packet.active ? "Waiting for supported readings. Check ignition and the adapter connection." : (packet.throttled ? "Buffer under pressure. Some channels may pause." : (packet.active ? "Recording on your iPhone." : "Adapter stopped. Saving remaining readings…"))
             }
         }
     }
@@ -606,9 +673,12 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
             lastStorageWarning = warning; lastStorageSignal = now
         }
         // The byte cap always stops collection, even with automatic restart off.
+        let caughtUp = ready && adapterActive && !throttled && buffered < 256 &&
+            journal.lastSequence >= (journal.lastStatus?.sequence ?? UInt32.max) &&
+            progress.fresh(at: now)
         if journal.bytesWritten >= RollingRecordingPolicy.stopAt ||
-            (automaticSegments && rollingPolicy.shouldRoll(bytes: journal.bytesWritten, tick: adapterClockTick)) {
-            restartAfterSave = automaticSegments
+            (automaticSegments && caughtUp && rollingPolicy.shouldRoll(bytes: journal.bytesWritten, tick: adapterClockTick)) {
+            restartAfterSave = automaticSegments && adapterActive
             requestStop()
         }
     }

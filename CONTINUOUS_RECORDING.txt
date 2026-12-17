@@ -1,4 +1,27 @@
-Wattune 0.4.1 - continuous segments and baseline coverage
+Wattune 0.6.1 - continuous segments and baseline coverage
+
+Keep the phone near the adapter. Start while parked and stop before turning
+off the ignition. Leave the A0 powered until the phone reports a saved file.
+If the iPhone relaunches during an active recording, the app restores the
+drive identity, segment number, source and recording preference. An explicit
+stop takes precedence. A restored pending stop ends the recording.
+
+Normal sampling includes cylinder test results about every two seconds.
+The ECU may update its results less often. At 512 queued readings, the
+adapter prioritizes speed and RPM at up to 4 Hz each. At 1024 it uses 2 Hz.
+Full collection resumes at 256. At 1984 it pauses to protect pending readings.
+The default timeout without phone contact is 60 seconds. A matched ECU with
+fresh running-engine and speed readings and movement in the last 30 seconds
+can extend that to 180 seconds. Recovery cannot replace missing readings.
+The A0 buffer is volatile. No collection starts on reconnection alone.
+
+A lost packet is a sequence hole. A speed gap is over one second between
+recorded speed measurements on the adapter clock. The laptop also checks
+for possible gaps across accepted files, including different drive IDs if
+both edges are moving. These are approximate and can include manual stops.
+See Coverage > What still needs review. Unknown timing receives no credit.
+Logs remain unchanged. The laptop cache holds the cylinder test windows and
+warm trim medians. The fixed 6.666 low-side value remains unverified.
 
 The phone still requires an explicit Start while parked. Automatic segments are
 enabled by default; Stop or Save as interrupted cancels automatic continuation.

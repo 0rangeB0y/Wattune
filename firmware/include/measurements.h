@@ -57,14 +57,14 @@ constexpr Measurement measurements[]={
     {51,34,0x201e,0,2,2000}, // vw_cam_intake
     {52,34,0x201a,0,2,2000}, // vw_cam_exhaust
     {53,34,0x2032,0,2,1000}, // vw_airflow
-    {54,6,0x00a2,12,2,10000}, // m6_misfires_1
-    {55,6,0x00a2,11,2,10000}, // m6_misfire_average_1
-    {56,6,0x00a3,12,2,10000}, // m6_misfires_2
-    {57,6,0x00a3,11,2,10000}, // m6_misfire_average_2
-    {58,6,0x00a4,12,2,10000}, // m6_misfires_3
-    {59,6,0x00a4,11,2,10000}, // m6_misfire_average_3
-    {60,6,0x00a5,12,2,10000}, // m6_misfires_4
-    {61,6,0x00a5,11,2,10000}, // m6_misfire_average_4
+    {54,6,0x00a2,12,2,2000}, // m6_misfires_1
+    {55,6,0x00a2,11,2,2000}, // m6_misfire_average_1
+    {56,6,0x00a3,12,2,2000}, // m6_misfires_2
+    {57,6,0x00a3,11,2,2000}, // m6_misfire_average_2
+    {58,6,0x00a4,12,2,2000}, // m6_misfires_3
+    {59,6,0x00a4,11,2,2000}, // m6_misfire_average_3
+    {60,6,0x00a5,12,2,2000}, // m6_misfires_4
+    {61,6,0x00a5,11,2,2000}, // m6_misfire_average_4
     {62,0,0x0000,0,4,1000}, // air_charge
 };
 constexpr size_t measurementCount=sizeof(measurements)/sizeof(measurements[0]);

@@ -36,7 +36,16 @@ struct DashboardView: View {
                     recordingControls
                     if logger.recording || logger.rolloverPending {
                         HStack { Text("Segment \(logger.segmentNumber)"); Spacer(); Text("\(logger.samples.formatted()) readings") }.font(.caption).foregroundStyle(.secondary)
-                        if logger.missing > 0 { Label("\(logger.missing) missing readings", systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange) }
+                        if logger.missing > 0 { Label("\(logger.missing) lost packets", systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange) }
+                        if logger.speedStale {
+                            Label("Waiting for current speed data", systemImage: "clock").font(.caption).foregroundStyle(.orange)
+                        }
+                        if logger.continuity.speedGaps > 0 {
+                            Label("Speed gaps · \(logger.continuity.summary)", systemImage: "waveform.path.ecg").font(.caption).foregroundStyle(.orange)
+                        }
+                        if logger.warmingUp {
+                            Label("Warming up · Oil or coolant below the 80°C baseline target", systemImage: "thermometer.medium").font(.caption).foregroundStyle(.orange)
+                        }
                     }
                 }.dashboardCard()
                 VStack(alignment: .leading, spacing: 12) {
@@ -77,7 +86,7 @@ struct DashboardView: View {
                     }
                     Section {
                         Label(logger.automaticSegments ? "Continuous recording is on" : "Single recording", systemImage: "repeat")
-                        Text("All supported channels are collected. Start while parked, then leave the phone alone; you can lock its screen.").font(.callout)
+                        Text("Start while parked. Locking the screen is fine. During a Bluetooth backlog the updated adapter prioritizes speed and RPM. Stop and save before switching off the ignition.").font(.callout)
                     }
                     Button("Start recording") {
                         let label = driveName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -162,7 +171,11 @@ struct MeasurementsView: View {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(definition.label).font(.subheadline)
                         if let reading = logger.readings[definition.id] {
-                            Text(String(format: "%.3g %@", reading.value, definition.unit)).font(.headline).monospacedDigit()
+                            if definition.id == 43 && !logger.simulated && abs(reading.value - 6.666) < 0.0005 {
+                                Text("Unavailable · fixed 6.666 reading").font(.subheadline).foregroundStyle(.orange)
+                            } else {
+                                Text(String(format: "%.3g %@", reading.value, definition.unit)).font(.headline).monospacedDigit()
+                            }
                             if logger.age(of: reading) > max(2, definition.period * 3) { Text("Stale reading").font(.caption).foregroundStyle(.orange) }
                         } else { Text("Not received").font(.caption).foregroundStyle(.secondary) }
                         if ["unverified", "unmapped", "sensor-status-unverified"].contains(definition.quality) { Text("Interpretation unverified").font(.caption).foregroundStyle(.orange) }

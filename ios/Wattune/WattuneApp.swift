@@ -119,7 +119,10 @@ struct DiagnosticsView: View {
             Section("Recording") {
                 Text(logger.message).font(.callout)
                 LabeledContent("Readings recorded", value: logger.samples.formatted())
-                LabeledContent("Missing readings", value: String(logger.missing))
+                LabeledContent("Lost packets", value: String(logger.missing))
+                LabeledContent("Speed gaps", value: logger.continuity.summary)
+                if logger.continuity.reduced { Label("Adapter reported reduced sampling", systemImage: "clock").foregroundStyle(.orange) }
+                Text("Packet counts only cover readings the adapter produced. Speed gaps use its measurement clock, even when every packet arrived.").font(.caption).foregroundStyle(.secondary)
                 LabeledContent("File size", value: String(format: "%.1f / 64 MB", logger.storageMB))
             }
             Section("Delivery") {

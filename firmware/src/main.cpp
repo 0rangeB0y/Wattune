@@ -199,7 +199,7 @@ void serviceVehicle(uint32_t now) {
     }
     gateway.phoneActive=false;
     collector.enabled=active && !streamSimulation && !faultScan.active;
-    collector.backpressure=samples.size()>=1536;
+    collector.updateQueue(samples.size());
 #if WATTUNE_BENCH
     bench.poll(now); Frame frame;
     for(unsigned i=0;i<32 && bench.pop(frame);i++)gateway.can(frame,now);
@@ -399,7 +399,7 @@ void loop() {
         }
     }
     // Bound disconnected collection; no persistent storage is promised.
-    if (active && (uint32_t(now-lastContact)>60000 || uint32_t(now-epoch)>=86400000)) {
+    if (active && (collector.contactExpired(now,lastContact) || uint32_t(now-epoch)>=86400000)) {
         active=false; statusPending=true;
     }
     serviceVehicle(now);
@@ -412,7 +412,7 @@ void loop() {
         notifyBackoff=false;
         if (statusPending || uint32_t(now-lastStatus)>1000) {
             uint8_t health[]={uint8_t(streamSimulation?0:collector.identity),uint8_t(samples.size()),uint8_t(samples.size()>>8),uint8_t(collector.failures>255?255:collector.failures)};
-            if(notifyPacket(packetV2(0,(streamSimulation?1:sourceFlag)|(active?2:0)|(!streamSimulation && collector.backpressure?4:0),stream,sequence,uint32_t(now-epoch)>86400000?86400000:now-epoch,health,4))) {
+            if(notifyPacket(packetV2(0,(streamSimulation?1:sourceFlag)|(active?2:0)|(!streamSimulation && collector.priorityPeriod?4:0),stream,sequence,uint32_t(now-epoch)>86400000?86400000:now-epoch,health,4))) {
                 statusPending=false; lastStatus=now;
             } else {
                 // Preserve status-before-data ordering on START/RESUME.

@@ -39,6 +39,8 @@ def read_journal(path):
     seen = {}
     events = []
     last_status = None
+    slowed = False
+    peak_queued = 0
     version = None
     software_matched = False
     digest = hashlib.sha256()
@@ -89,6 +91,9 @@ def read_journal(path):
                     raise ValueError("Status sequence moved backwards")
                 produced = packet.sequence
                 last_status = packet
+                if packet.version == 2:
+                    slowed |= bool(packet.flags & 4)
+                    peak_queued = max(peak_queued, int.from_bytes(packet.health[1:3], "little"))
                 software_matched |= packet.version == 2 and packet.health[0] == 2
                 continue
             identity = (packet.tick_ms, packet.pid, packet.raw)
@@ -120,6 +125,7 @@ def read_journal(path):
     gaps += max(0, produced-last_seq)
     return {"header": header, "events": events, "demo": demo, "sha256": digest.hexdigest(),
             "complete": complete, "missing": gaps, "duplicates": duplicates,
+            "reduced_sampling": slowed, "peak_queued": peak_queued,
             "stream": stream, "produced": produced, "wire_version": version, "software_matched": software_matched}
 
 

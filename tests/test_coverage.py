@@ -49,6 +49,54 @@ class CoverageTests(unittest.TestCase):
     def test_conflicting_revision_disqualifies_both_files(self):
         a=analyze(recording());b=copy.deepcopy(a);b['sha256']='b'
         self.assertEqual(report([a,b])['accepted_recordings'],0)
+    def test_complete_packets_can_hide_sampling_holes(self):
+        p=recording(seconds=20)
+        p['events']=[e for e in p['events'] if e['channel']!='speed' or not 5<=e['elapsed_mono_s']<=7]
+        p.update(reduced_sampling=True,peak_queued=1540)
+        a=analyze(p)
+        self.assertEqual(a['missing'],0)
+        self.assertEqual(a['sampling']['speed_gaps'],1)
+        self.assertEqual(a['sampling']['longest_speed_gap_s'],4)
+        self.assertEqual(a['seconds']['warm_operation'],16)
+        self.assertEqual(a['seconds']['warm_cruise'],3)
+        self.assertTrue(any('reduced sampling' in n for n in report([a])['review_notes']))
+
+    def test_possible_gap_keeps_separate_drives_and_skips_parked_starts(self):
+        a=analyze(recording(10))
+        b=copy.deepcopy(a)
+        b.update(session_id='second',sha256='b',stream=2,start='2026-12-08T12:03:05.783+00:00',
+                 end='2026-12-08T12:03:15.783+00:00',drive_id='another')
+        b['sampling']['first']['utc']=b['start']
+        r=report([b,a,a])
+        self.assertEqual(r['possible_gaps'][0]['seconds'],175.783)
+        self.assertFalse(r['possible_gaps'][0]['same_drive_id'])
+        self.assertEqual(r['accepted_recordings'],2)
+        self.assertEqual(r['items'][-1]['achieved_minutes'],.33)
+        b['sampling']['first']['kmh']=0
+        self.assertFalse(report([a,b])['possible_gaps'])
+        a['drive_id']=b['drive_id']
+        self.assertTrue(report([a,b])['possible_gaps'])
+        b['eligible']=False
+        self.assertFalse(report([a,b])['possible_gaps'])
+
+    def test_cycle_results_are_not_summed_and_cold_trims_do_not_count(self):
+        p=recording(3,speed=lambda t:0)
+        for t,v in enumerate([4,14,0,1]):
+            for channel,value in [('vw_pedal',0),('long_trim',7.81),('m6_misfires_1',v),('vw_low_fuel_actual',6.666)]:
+                p['events'].append({'channel':channel,'value':value,'elapsed_mono_s':t,
+                                    'timestamp_utc':f'2026-12-08T12:00:0{t}+00:00'})
+        p['events'].sort(key=lambda e:e['elapsed_mono_s'])
+        data=analyze(p)['diagnostics']
+        self.assertEqual(data['trims']['idle_long_trim']['n'],4)
+        self.assertTrue(data['low_side_fixed'])
+        self.assertEqual(data['cycle_monitors'][0]['last'],1)
+        self.assertEqual(data['cycle_monitors'][0]['largest_rise']['change'],10)
+        self.assertTrue(data['cycle_monitors'][0]['decreased'])
+        self.assertIsNone(data['cycle_monitors'][1])
+        for event in p['events']:
+            if event['channel']=='coolant':event['value']=20
+        self.assertFalse(analyze(p)['diagnostics']['trims'])
+
     def test_only_updates_app_created_report_file(self):
         with tempfile.TemporaryDirectory() as d:
             root=Path(d);cloud=root/'cloud';cloud.mkdir();cache=root/'state'/'cache.json'

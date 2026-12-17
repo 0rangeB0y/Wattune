@@ -26,6 +26,28 @@ final class RecordingCatalogTests: XCTestCase {
         try data.write(to: url)
         return url
     }
+    func testGapDetailsSurviveCatalogScanAndOldFilesStayUnknown() throws {
+        _ = try write("old.wattune")
+        let url = try write("new.wattune")
+        var quality = AcquisitionContinuity()
+        quality.speed(at: 100)
+        quality.speed(at: 16789)
+        quality.status(throttled: true)
+        var lines = try Data(contentsOf: url).split(separator: 10).map { Data($0) }
+        let object = try JSONSerialization.jsonObject(with: JSONEncoder().encode(quality))
+        let footer: [String: Any] = ["type": "end", "reason": "stopped", "sequence_gaps": 0, "continuity": object]
+        lines[lines.count-1] = try JSONSerialization.data(withJSONObject: footer)
+        var output = Data()
+        for line in lines { output.append(line); output.append(10) }
+        try output.write(to: url)
+        let rows = RecordingCatalog.scan(directory: directory)
+        let saved = try XCTUnwrap(rows.first { $0.url == url })
+        XCTAssertEqual(saved.continuity?.longestSpeedMs, 16689)
+        XCTAssertEqual(saved.continuity?.speedGaps, 1)
+        XCTAssertEqual(saved.continuity?.reduced, true)
+        XCTAssertEqual(saved.lostPackets, 0)
+        XCTAssertNil(rows.first { $0.url != url }?.continuity)
+    }
     func testHeaderDatesOverrideRandomFilenamesAndDiskModificationDates() throws {
         let older = try write("ZZZ.wattune", date:"2026-12-07T12:00:00Z")
         let newer = try write("AAA.wattune", date:"2026-12-08T12:00:00.100Z")

@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 import hashlib
 import json
 import math
+from statistics import median
 import os
 from pathlib import Path
 import shutil
@@ -26,6 +27,68 @@ TARGETS = {
     'warm_operation': ('Fully warm operation', 30, 'Oil and coolant at least 80 C. A provisional baseline collection target, not a mechanical safety threshold.'),
 }
 
+def diagnostic_context(events, channels):
+    # Summarize actual trim observations once each. Never assign a counter
+    # change to an exact firing, shift or instant between two ECU test results.
+    state = {}
+    trims = defaultdict(list)
+    for e in events:
+        key = e['channel']
+        state[key] = e
+        if key not in ('long_trim', 'short_trim'): continue
+        def recent(name, age):
+            prev = state.get(name)
+            if prev and e['elapsed_mono_s']-prev['elapsed_mono_s'] <= age:
+                return prev['value']
+        rpm, speed, pedal = recent('rpm', .3), recent('speed', .3), recent('vw_pedal', .3)
+        if None in (rpm, speed, pedal) or rpm < 500: continue
+        if (recent('vw_oil_temperature', 6) or 0) < 80 or (recent('coolant', 3) or 0) < 80: continue
+        if speed == 0 and rpm < 950 and pedal == 0:
+            trims['idle_'+key].append(e['value'])
+        elif speed >= 20 and pedal > 0:
+            trims['moving_'+key].append(e['value'])
+    cylinders = []
+    for cyl in range(1, 5):
+        rows = channels.get('m6_misfires_'+str(cyl), [])
+        if not rows:
+            cylinders.append(None)
+            continue
+        increases = [{'change': b['value']-a['value'], 'from': a['timestamp_utc'], 'to': b['timestamp_utc']}
+                     for a,b in zip(rows, rows[1:]) if b['value']>a['value']]
+        cylinders.append({'last': rows[-1]['value'], 'largest_rise': max(increases, key=lambda r:r['change'], default=None),
+                          'decreased': any(b['value']<a['value'] for a,b in zip(rows, rows[1:]))})
+    low = channels.get('vw_low_fuel_actual', [])
+    return {'trims': {k: {'n':len(v), 'median_pct':round(median(v), 2)} for k,v in trims.items()},
+            'cycle_monitors': cylinders,
+            'low_side_fixed': len(low)>=3 and all(abs(e['value']-6.666)<.0005 for e in low)}
+
+
+def sampling_context(parsed, channels):
+    rows = channels.get('speed', [])
+    gaps = [round(b['elapsed_mono_s']-a['elapsed_mono_s'], 3)
+            for a,b in zip(rows, rows[1:]) if round(b['elapsed_mono_s']-a['elapsed_mono_s'],3)>1]
+    def edge(e):
+        return {'utc': e['timestamp_utc'], 'kmh':e['value']}
+    return {'speed_gaps':len(gaps), 'longest_speed_gap_s':max(gaps,default=0),
+            'first':edge(rows[0]) if rows else None, 'last':edge(rows[-1]) if rows else None,
+            'reduced':parsed.get('reduced_sampling',False), 'peak_queued':parsed.get('peak_queued',0)}
+
+
+def between_files(items):
+    # A clock gap at two moving edges can also be an intentional pause.
+    # Retain both original session IDs and do not join or extrapolate.
+    boundaries=[]
+    for a,b in zip(items,items[1:]):
+        left, right = a['sampling']['last'], b['sampling']['first']
+        if not left or not right: continue
+        gap=round((datetime.fromisoformat(right['utc'])-datetime.fromisoformat(left['utc'])).total_seconds(),3)
+        same=bool(a['drive_id'] and a['drive_id']==b['drive_id'])
+        if 1 < gap <= 600 and (same or (left['kmh']>0 and right['kmh']>0)):
+            boundaries.append({'previous':a['session_id'], 'next':b['session_id'], 'seconds':gap,
+                               'same_drive_id':same, 'from':left['utc'], 'to':right['utc']})
+    return boundaries
+
+
 def analyze(parsed):
     events = parsed['events']
     channels = defaultdict(list)
@@ -39,6 +102,15 @@ def analyze(parsed):
                         'longest_gap_s':max(gaps, default=0)}
     # Conservative one-second observations. Missing data is never forward-filled
     # beyond its channel-specific freshness budget. Segment boundaries do not count.
+    # Reject every interval crossing a known speed or RPM hole, including
+    # short holes where both integer-second snapshots might look fresh.
+    blocked = set()
+    for key in ('speed','rpm'):
+        rows = channels.get(key, [])
+        for a,b in zip(rows,rows[1:]):
+            left,right = a['elapsed_mono_s'],b['elapsed_mono_s']
+            if round(right-left,3)>1:
+                blocked.update(range(math.floor(left)+1, math.ceil(right)+1))
     state, seconds = {}, {}
     position = 0
     start, end = events[0]['elapsed_mono_s'], events[-1]['elapsed_mono_s']
@@ -55,18 +127,18 @@ def analyze(parsed):
     totals = {k:0 for k in TARGETS}
     # Count intervals, not points; require both endpoints of each second.
     for t, row in seconds.items():
-        if t-1 not in seconds: continue
+        if t-1 not in seconds or t in blocked: continue
         if row['warm'] and seconds[t-1]['warm']:
             totals['warm_operation'] += 1
             if row['speed']==0 and seconds[t-1]['speed']==0: totals['warm_idle'] += 1
             window = [seconds.get(s) for s in range(t-10,t+1)]
-            if all(x and x['warm'] and x['speed']>=20 for x in window):
+            if all(x and x['warm'] and x['speed']>=20 for x in window) and blocked.isdisjoint(range(t-9,t+1)):
                 speeds = [x['speed'] for x in window]
                 if max(speeds)-min(speeds)<=5: totals['warm_cruise'] += 1
     # Non-overlapping windows prevent double-counting stop-and-go time.
     for t in range(math.ceil(start), math.floor(end)-59,60):
         window = [seconds.get(s) for s in range(t,t+61)]
-        if not all(window): continue
+        if not all(window) or not blocked.isdisjoint(range(t+1,t+61)): continue
         speeds = [x['speed'] for x in window]
         transitions = sum((a==0)!=(b==0) for a,b in zip(speeds,speeds[1:]))
         if transitions>=3 and sum(v==0 for v in speeds)>=6 and sum(v>=5 for v in speeds)>=10:
@@ -80,6 +152,8 @@ def analyze(parsed):
     return {'session_id':parsed['header']['id'], 'sha256':parsed['sha256'], 'stream':parsed['stream'],
             'start':events[0]['timestamp_utc'], 'end':events[-1]['timestamp_utc'],
             'eligible':not reasons,'reasons':reasons, 'seconds':totals, 'channels':metrics,
+            'drive_id':parsed['header'].get('drive_id'),
+            'sampling':sampling_context(parsed,channels), 'diagnostics':diagnostic_context(events,channels),
             'samples':len(events), 'missing':parsed['missing'], 'duplicates':parsed['duplicates']}
 
 def report(summaries, errors=()):
@@ -98,7 +172,30 @@ def report(summaries, errors=()):
             excluded.append(item | {'reasons':item['reasons']+(['Overlapping adapter stream'] if overlaps else [])}); continue
         accepted.append(item)
     totals={key:sum(s['seconds'][key] for s in accepted)/60 for key in TARGETS}
-    notes=[
+    boundaries=between_files(accepted)
+    notes=[]
+    if boundaries:
+        longest=max(b['seconds'] for b in boundaries)
+        notes.append(f'Possible gaps between recordings over 1 s: {len(boundaries)}. Longest {longest:.1f} s. Separate starts can also cause this.')
+    holes=sum(s['sampling']['speed_gaps'] for s in accepted)
+    reduced=sum(s['sampling']['reduced'] for s in accepted)
+    if holes or reduced:
+        notes.append(f'{holes} speed gaps over 1 s within files. {reduced} files flagged reduced sampling. Packet loss is checked separately.')
+    for s in reversed(accepted):
+        d=s['diagnostics']
+        if all(d['cycle_monitors']):
+            values=' / '.join(str(int(c['last'])) for c in d['cycle_monitors'])
+            notes.append(f'Latest complete set of cylinder monitors 1–4: {values}. Cycle results cannot pinpoint individual events. Check pending faults while parked.')
+            break
+    for s in reversed(accepted):
+        trims=s['diagnostics']['trims']
+        if all(trims.get(k,{}).get('n',0)>=3 for k in ('idle_long_trim','moving_long_trim')):
+            idle,moving=(trims[k]['median_pct'] for k in ('idle_long_trim','moving_long_trim'))
+            notes.append(f'Latest segment with both warm conditions. Median long-term trim at idle {idle:+.1f}%, moving with pedal input {moving:+.1f}%. Compare across drives before diagnosing.')
+            break
+    if any(s['diagnostics']['low_side_fixed'] for s in accepted):
+        notes.append('The repeated 6.666 low-side value is unavailable for fuel-pressure assessment. Raw readings are retained.')
+    notes += [
         'These provisional targets describe baseline coverage only. No tune-ready score is produced.',
         'Cold-start/warm-up cycles, moderate acceleration and gear-change behavior still need human review.',
         'Higher-load coverage requires a separate closed-course test plan and human review; no automatic pull quota.',
@@ -116,7 +213,9 @@ def report(summaries, errors=()):
             'generated_utc':datetime.now(timezone.utc).isoformat(),
             'accepted_recordings':len(accepted), 'excluded_recordings':len(excluded)+len(errors),
             'items':[{'id':k,'label':label,'achieved_minutes':round(totals[k],2),'target_minutes':target,'detail':detail} for k,(label,target,detail) in TARGETS.items()],
-            'review_notes':notes, 'recordings':[{k:s[k] for k in ('session_id','samples','missing','duplicates','reasons')} for s in (accepted+excluded)[-100:]]}
+            'review_notes':notes, 'possible_gaps':boundaries[-30:],
+            'recordings':[{k:s[k] for k in ('session_id','samples','missing','duplicates','reasons','sampling')}
+                          for s in sorted(accepted+excluded,key=lambda s:s['start'])[-100:]]}
 
 def cycle(source, cache_path):
     source, cache_path = Path(source), Path(cache_path)
@@ -128,7 +227,7 @@ def cycle(source, cache_path):
     for file in sorted(source.glob('*.wattune')):
         if file.name=='Active.wattune' or file.is_symlink(): continue
         try:
-            stat=file.stat(); stamp=f'{stat.st_size}:{stat.st_mtime_ns}'
+            stat=file.stat(); stamp=f'continuity-1:{stat.st_size}:{stat.st_mtime_ns}'
             if time.time()-stat.st_mtime<5: continue
             if cache.get(file.name,{}).get('stamp')==stamp:
                 entry=cache[file.name]

@@ -7,6 +7,8 @@ final class PhoneJournal {
         .appendingPathComponent("Wattune recordings", isDirectory: true)
     let url: URL
     let stream: UInt32
+    let identity: RecordingIdentity
+    private(set) var continuity = AcquisitionContinuity()
     private var handle: FileHandle?
     private var seen = [UInt32: Data]()
     private var seenOrder = [UInt32](repeating: 0, count: 4096)
@@ -34,7 +36,8 @@ final class PhoneJournal {
         let active = directory.appendingPathComponent("Active.wattune")
         return FileManager.default.fileExists(atPath: active.path) ? try PhoneJournal(existing: active) : nil
     }
-    init(label: String, stream: UInt32, driveID: String = UUID().uuidString, segment: Int = 1) throws {
+    init(label: String, stream: UInt32, driveID: String = UUID().uuidString, segment: Int = 1,
+         continuous: Bool = false, simulationRate: UInt32? = nil) throws {
         try Self.prepareDirectory()
         self.stream = stream
         url = Self.directory.appendingPathComponent("Active.wattune")
@@ -44,12 +47,15 @@ final class PhoneJournal {
             throw WireError.invalid("Cannot create the phone recording.")
         }
         handle = try FileHandle(forWritingTo: url)
-        try append(["type": "session", "schema": 1, "id": UUID().uuidString,
+        let header: [String: Any] = ["type": "session", "schema": 1, "id": UUID().uuidString,
                     "created_utc": Self.timestamp(), "vehicle_profile": "jetta-gli",
                     "label": String((label.isEmpty ? "Phone drive" : label).prefix(80)), "stream_id": stream,
                     "drive_id": driveID, "segment_index": segment, "campaign": "unitronic-baseline-v1",
                     "app_version": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown",
-                    "ble_transport": "ordered-v4-bounded-controls"])
+                    "continuous": continuous, "simulation_rate": simulationRate ?? 0,
+                    "ble_transport": "ordered-v4-bounded-controls"]
+        identity = RecordingIdentity(header: header)
+        try append(header)
     }
     private init(existing: URL) throws {
         url = existing
@@ -79,6 +85,7 @@ final class PhoneJournal {
         guard let header = try nextRow(), header["type"] as? String == "session",
               let id = header["stream_id"] as? NSNumber, id.uint32Value != 0 else { throw WireError.invalid("Invalid saved recording.") }
         stream = id.uint32Value
+        identity = RecordingIdentity(header: header)
         while let row = try nextRow() {
             // A crash after the final durable footer but before rename is recoverable.
             if row["type"] as? String == "end" {
@@ -125,8 +132,12 @@ final class PhoneJournal {
     @discardableResult private func validate(_ packet: BLEPacket) throws -> Bool {
         guard try check(packet) else { return false }
         demo = packet.demo; wireVersion = packet.version
-        if packet.kind == 2 { lastStatus = packet }
+        if packet.kind == 2 {
+            lastStatus = packet
+            continuity.status(throttled: packet.throttled)
+        }
         else {
+            if packet.definition?.id == 2 { continuity.speed(at: packet.tick) }
             missing += packet.sequence - lastSequence - 1
             lastSequence = packet.sequence; lastTick = packet.tick
             let slot = count % seenOrder.count
@@ -142,7 +153,14 @@ final class PhoneJournal {
     }
     func flush() throws { guard let handle = handle else { throw WireError.invalid("Recording is closed.") }; try handle.synchronize() }
     func finish(interrupted: Bool, transport: [String: Any] = [:]) throws -> URL {
-        try append(["type": "end", "reason": interrupted ? "interrupted" : "stopped", "transport": transport])
+        // An interrupted save can leave a known unreceived tail. While live
+        // that tail is backlog, not loss. Count it only when closing the file.
+        let produced = max(lastStatus?.sequence ?? 0, lastSequence)
+        let finalMissing = missing + (produced - lastSequence)
+        let continuityData = try JSONSerialization.jsonObject(with: JSONEncoder().encode(continuity))
+        try append(["type": "end", "reason": interrupted ? "interrupted" : "stopped", "transport": transport,
+                    "continuity": continuityData, "sequence_gaps": finalMissing])
+        missing = finalMissing
         try handle?.close(); handle = nil
         let destination = Self.directory.appendingPathComponent("Wattune-\(UUID().uuidString).wattune")
         try FileManager.default.moveItem(at: url, to: destination)

@@ -39,6 +39,32 @@ inline int runCollectorTests(unsigned& checks) {
     CHECK_WIDE(!t->collector.decode(mreq,2,mdata,19,t->now));CHECK_WIDE(t->samples==before);
     t->collector.backpressure=true;const auto requests=t->gateway.completed;t->run(100);
     CHECK_WIDE(t->gateway.completed<=requests+1); // finish in-flight read, start no new ones
+    // Simulate losing all phone ACKs during an active drive, then draining.
+    t->collector.updateQueue(0);
+    t->run(2000);
+    const auto lostAt=t->now, base=t->samples;
+    unsigned speedAt=0,rpmAt=0;
+    for(unsigned i=0;i<179999;i++) {
+        t->collector.updateQueue(t->samples-base);
+        t->seen[1]=t->seen[2]=false;
+        t->run(1);
+        if(t->seen[1])rpmAt=i;
+        if(t->seen[2])speedAt=i;
+        CHECK_WIDE(i-rpmAt<650 && i-speedAt<650);
+        CHECK_WIDE(!t->collector.contactExpired(t->now,lostAt));
+    }
+    CHECK_WIDE(t->samples-base<1984 && t->collector.priorityPeriod==500);
+    CHECK_WIDE(t->collector.contactExpired(t->now+1,lostAt));
+    t->collector.rpm=0;CHECK_WIDE(t->collector.contactExpired(t->now,lostAt));
+    t->collector.rpm=800;t->collector.lastMoving=t->now-31000;
+    CHECK_WIDE(t->collector.contactExpired(t->now,lostAt));
+    t->collector.lastMoving=t->now;t->collector.lastSpeed=t->now-1600;
+    CHECK_WIDE(t->collector.contactExpired(t->now,lostAt));
+    t->collector.updateQueue(1984);CHECK_WIDE(t->collector.backpressure);
+    t->collector.updateQueue(300);CHECK_WIDE(t->collector.priorityPeriod!=0);
+    t->collector.updateQueue(256);CHECK_WIDE(!t->collector.priorityPeriod && !t->collector.backpressure);
+    memset(t->seen,0,sizeof(t->seen));t->run(12000);
+    for(unsigned i=1;i<=62;i++)CHECK_WIDE(t->seen[i]);
     delete t;t=new CollectorFixture();t->bench.badIdentity=true;t->run();
     CHECK_WIDE(t->collector.identity==3 && t->bench.measurementRequests==0);
     for(unsigned i=23;i<=62;i++)CHECK_WIDE(!t->seen[i]);

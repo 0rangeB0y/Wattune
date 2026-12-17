@@ -11,6 +11,24 @@ struct Collector {
     Job jobs[96]{}; size_t count=0,cursor=0;
     uint8_t identity=0,discovery=0; uint32_t support[4]{},monitorSupport=0;
     bool enabled=false,awaiting=false,backpressure=false; int pendingJob=-1;
+    uint32_t priorityPeriod=0,lastSpeed=0,lastMoving=0;
+    // The queue contains unacknowledged readings. Keep space for an entire
+    // in-flight batch and use hysteresis so one ACK cannot toggle the mode.
+    void updateQueue(size_t depth) {
+        backpressure=depth>=1984;
+        if(depth>=1024)priorityPeriod=500;
+        else if(depth>=512)priorityPeriod=250;
+        else if(depth<=256)priorityPeriod=0;
+    }
+    bool contactExpired(uint32_t now,uint32_t lastContact) const {
+        const auto silence=uint32_t(now-lastContact);
+        if(silence<=60000)return false;
+        // A bounded extension only for an already running, recently moving car.
+        // No discovery, stationary start, stale engine data or simulation.
+        return silence>=180000 || !enabled || identity!=2 || !lastRPM || !lastSpeed ||
+            !lastMoving || rpm<500 || uint32_t(now-lastRPM)>1500 ||
+            uint32_t(now-lastSpeed)>1500 || uint32_t(now-lastMoving)>30000;
+    }
     uint32_t failures=0,lastRPM=0,lastAir=0,lastEstimate=0; float rpm=0,air=0;
     static constexpr uint16_t identityDIDs[4]={0xf187,0xf189,0xf191,0xf19e};
     static const char* expected(size_t i) {
@@ -18,6 +36,7 @@ struct Collector {
     }
     Collector(Gateway& g,Output o,void* c):gateway(g),output(o),context(c) {}
     void reset() { count=cursor=0;identity=1;discovery=0;awaiting=false;pendingJob=-1;failures=0;
+        priorityPeriod=lastSpeed=lastMoving=0;backpressure=false;
         memset(support,0,sizeof(support));monitorSupport=0;lastRPM=lastAir=lastEstimate=0;rpm=air=0; }
     bool supported(uint16_t pid) const { return pid && pid<=128 && (support[(pid-1)/32] & (1u<<(31-((pid-1)%32)))); }
     void build() {
@@ -39,9 +58,10 @@ struct Collector {
     void emit(const Measurement& m,const uint8_t* raw,uint32_t now) {
         output(context,m.id,raw,m.width,now);
         unsigned value=m.width>=2 ? unsigned(raw[0])<<8|raw[1] : raw[0];
+        if(m.id==2) {lastSpeed=now;if(value)lastMoving=now;}
         if((m.service==1 && m.address==12)||(m.service==0x22 && m.address==0xf40c)) {rpm=value*.25f;lastRPM=now;}
         if(m.service==0x22 && m.address==0x2032) {air=value;lastAir=now;}
-        if(rpm>=400 && lastRPM && lastAir && uint32_t(now-lastRPM)<=2000 && uint32_t(now-lastAir)<=2000 &&
+        if(!priorityPeriod && rpm>=400 && lastRPM && lastAir && uint32_t(now-lastRPM)<=2000 && uint32_t(now-lastAir)<=2000 &&
            (lastRPM>lastAir?lastRPM-lastAir:lastAir-lastRPM)<=1000 && uint32_t(now-lastEstimate)>=1000) {
             float estimate=air*(1000000.f/120.f)/rpm;uint32_t bits;memcpy(&bits,&estimate,4);
             uint8_t bytes[]={uint8_t(bits>>24),uint8_t(bits>>16),uint8_t(bits>>8),uint8_t(bits)};
@@ -134,11 +154,12 @@ struct Collector {
         } else {
             for(size_t j=0;j<count;j++) {
                 size_t i=(cursor+j)%count;auto& job=jobs[i];if(job.disabled || int32_t(now-job.due)<0)continue;
+                if(priorityPeriod && job.ids[0]!=1 && job.ids[0]!=2)continue;
                 const auto* first=measurement(job.ids[0]);req[0]=first->service;
                 if(first->service==0x22) {
                     length=1;for(size_t k=0;k<job.count;k++) {const auto* m=measurement(job.ids[k]);req[length++]=m->address>>8;req[length++]=m->address;}
                 } else {req[1]=first->address;length=2;}
-                pendingJob=i;job.due=now+job.period;cursor=(i+1)%count;break;
+                pendingJob=i;job.due=now+(priorityPeriod?priorityPeriod:job.period);cursor=(i+1)%count;break;
             }
         }
         if(!length)return;

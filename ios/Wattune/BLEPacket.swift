@@ -23,6 +23,48 @@ struct RollingRecordingPolicy {
     }
 }
 
+// Only newly accepted readings advance this clock. BLE retransmission and
+// delayed delivery do not create acquisition gaps. No speed data means unknown.
+struct AcquisitionContinuity: Codable, Sendable {
+    private(set) var lastSpeed: UInt32?
+    private(set) var speedGaps = 0
+    private(set) var longestSpeedMs: UInt32 = 0
+    private(set) var speedSamples = 0
+    private(set) var reduced = false
+
+    mutating func speed(at tick: UInt32) {
+        if let last = lastSpeed {
+            guard tick >= last else { return }
+            let delta = tick - last
+            if delta > 1000 { speedGaps += 1 }
+            longestSpeedMs = max(longestSpeedMs, delta)
+        }
+        speedSamples += 1
+        lastSpeed = tick
+    }
+    mutating func status(throttled: Bool) { reduced = reduced || throttled }
+    var summary: String {
+        guard speedSamples > 1 else { return "Insufficient speed data" }
+        return String(format: "%d over 1 s · longest %.2f s", speedGaps, Double(longestSpeedMs) / 1000)
+    }
+}
+
+struct RecordingIdentity {
+    let driveID: String
+    let label: String
+    let segment: Int
+    let continuous: Bool
+    let simulationRate: UInt32?
+    init(header: [String: Any]) {
+        driveID = (header["drive_id"] as? String).flatMap(UUID.init(uuidString:))?.uuidString ?? UUID().uuidString
+        label = String((header["label"] as? String ?? "Phone drive").prefix(80))
+        segment = min(1_000_000, max(1, header["segment_index"] as? Int ?? 1))
+        continuous = header["continuous"] as? Bool ?? false
+        let rate = (header["simulation_rate"] as? NSNumber)?.uint32Value
+        simulationRate = rate == 200 || rate == 400 ? rate : nil
+    }
+}
+
 // Bluetooth subscription alone is not evidence that the adapter is responding.
 struct AdapterProgress {
     enum Problem: Equatable { case noStatus, statusLost, startUnconfirmed, stopUnconfirmed }
@@ -364,14 +406,14 @@ struct MeasurementDefinition: Identifiable {
         .init(id: 51, key: "vw_cam_intake", label: "Intake cam position", unit: "degrees", width: 2, factor: -0.1, offset: 30.0, format: "int", period: 2.0, quality: "community-defined", note: "ECU response decoded using community definitions; physical accuracy is not independently verified."),
         .init(id: 52, key: "vw_cam_exhaust", label: "Exhaust cam position", unit: "degrees", width: 2, factor: 0.1, offset: -24.0, format: "int", period: 2.0, quality: "community-defined", note: "ECU response decoded using community definitions; physical accuracy is not independently verified."),
         .init(id: 53, key: "vw_airflow", label: "Air mass flow", unit: "kg/h", width: 2, factor: 1.0, offset: 0.0, format: "uint", period: 1.0, quality: "community-defined", note: "ECU response decoded using community definitions; physical accuracy is not independently verified."),
-        .init(id: 54, key: "m6_misfires_1", label: "Cylinder 1 · last/current cycle", unit: "count", width: 2, factor: 1.0, offset: 0.0, format: "uint", period: 10.0, quality: "test-result", note: "Misfire test result for last/current driving cycle. ECU refresh/reset behavior is unverified; not a live event counter. Bluetooth retains the count; monitor minimum/maximum fields are not transmitted."),
-        .init(id: 55, key: "m6_misfire_average_1", label: "Cylinder 1 · historical average", unit: "count", width: 2, factor: 1.0, offset: 0.0, format: "uint", period: 10.0, quality: "test-result", note: "Historical average over recent driving cycles (standard definition: last ten). Not newly detected misfires. Bluetooth retains the count; monitor minimum/maximum fields are not transmitted."),
-        .init(id: 56, key: "m6_misfires_2", label: "Cylinder 2 · last/current cycle", unit: "count", width: 2, factor: 1.0, offset: 0.0, format: "uint", period: 10.0, quality: "test-result", note: "Misfire test result for last/current driving cycle. ECU refresh/reset behavior is unverified; not a live event counter. Bluetooth retains the count; monitor minimum/maximum fields are not transmitted."),
-        .init(id: 57, key: "m6_misfire_average_2", label: "Cylinder 2 · historical average", unit: "count", width: 2, factor: 1.0, offset: 0.0, format: "uint", period: 10.0, quality: "test-result", note: "Historical average over recent driving cycles (standard definition: last ten). Not newly detected misfires. Bluetooth retains the count; monitor minimum/maximum fields are not transmitted."),
-        .init(id: 58, key: "m6_misfires_3", label: "Cylinder 3 · last/current cycle", unit: "count", width: 2, factor: 1.0, offset: 0.0, format: "uint", period: 10.0, quality: "test-result", note: "Misfire test result for last/current driving cycle. ECU refresh/reset behavior is unverified; not a live event counter. Bluetooth retains the count; monitor minimum/maximum fields are not transmitted."),
-        .init(id: 59, key: "m6_misfire_average_3", label: "Cylinder 3 · historical average", unit: "count", width: 2, factor: 1.0, offset: 0.0, format: "uint", period: 10.0, quality: "test-result", note: "Historical average over recent driving cycles (standard definition: last ten). Not newly detected misfires. Bluetooth retains the count; monitor minimum/maximum fields are not transmitted."),
-        .init(id: 60, key: "m6_misfires_4", label: "Cylinder 4 · last/current cycle", unit: "count", width: 2, factor: 1.0, offset: 0.0, format: "uint", period: 10.0, quality: "test-result", note: "Misfire test result for last/current driving cycle. ECU refresh/reset behavior is unverified; not a live event counter. Bluetooth retains the count; monitor minimum/maximum fields are not transmitted."),
-        .init(id: 61, key: "m6_misfire_average_4", label: "Cylinder 4 · historical average", unit: "count", width: 2, factor: 1.0, offset: 0.0, format: "uint", period: 10.0, quality: "test-result", note: "Historical average over recent driving cycles (standard definition: last ten). Not newly detected misfires. Bluetooth retains the count; monitor minimum/maximum fields are not transmitted."),
+        .init(id: 54, key: "m6_misfires_1", label: "Cylinder 1 · last/current cycle", unit: "count", width: 2, factor: 1.0, offset: 0.0, format: "uint", period: 2.0, quality: "test-result", note: "Misfire test result for last/current driving cycle. ECU refresh/reset behavior is unverified; not a live event counter. Bluetooth retains the count; monitor minimum/maximum fields are not transmitted."),
+        .init(id: 55, key: "m6_misfire_average_1", label: "Cylinder 1 · historical average", unit: "count", width: 2, factor: 1.0, offset: 0.0, format: "uint", period: 2.0, quality: "test-result", note: "Historical average over recent driving cycles (standard definition: last ten). Not newly detected misfires. Bluetooth retains the count; monitor minimum/maximum fields are not transmitted."),
+        .init(id: 56, key: "m6_misfires_2", label: "Cylinder 2 · last/current cycle", unit: "count", width: 2, factor: 1.0, offset: 0.0, format: "uint", period: 2.0, quality: "test-result", note: "Misfire test result for last/current driving cycle. ECU refresh/reset behavior is unverified; not a live event counter. Bluetooth retains the count; monitor minimum/maximum fields are not transmitted."),
+        .init(id: 57, key: "m6_misfire_average_2", label: "Cylinder 2 · historical average", unit: "count", width: 2, factor: 1.0, offset: 0.0, format: "uint", period: 2.0, quality: "test-result", note: "Historical average over recent driving cycles (standard definition: last ten). Not newly detected misfires. Bluetooth retains the count; monitor minimum/maximum fields are not transmitted."),
+        .init(id: 58, key: "m6_misfires_3", label: "Cylinder 3 · last/current cycle", unit: "count", width: 2, factor: 1.0, offset: 0.0, format: "uint", period: 2.0, quality: "test-result", note: "Misfire test result for last/current driving cycle. ECU refresh/reset behavior is unverified; not a live event counter. Bluetooth retains the count; monitor minimum/maximum fields are not transmitted."),
+        .init(id: 59, key: "m6_misfire_average_3", label: "Cylinder 3 · historical average", unit: "count", width: 2, factor: 1.0, offset: 0.0, format: "uint", period: 2.0, quality: "test-result", note: "Historical average over recent driving cycles (standard definition: last ten). Not newly detected misfires. Bluetooth retains the count; monitor minimum/maximum fields are not transmitted."),
+        .init(id: 60, key: "m6_misfires_4", label: "Cylinder 4 · last/current cycle", unit: "count", width: 2, factor: 1.0, offset: 0.0, format: "uint", period: 2.0, quality: "test-result", note: "Misfire test result for last/current driving cycle. ECU refresh/reset behavior is unverified; not a live event counter. Bluetooth retains the count; monitor minimum/maximum fields are not transmitted."),
+        .init(id: 61, key: "m6_misfire_average_4", label: "Cylinder 4 · historical average", unit: "count", width: 2, factor: 1.0, offset: 0.0, format: "uint", period: 2.0, quality: "test-result", note: "Historical average over recent driving cycles (standard definition: last ten). Not newly detected misfires. Bluetooth retains the count; monitor minimum/maximum fields are not transmitted."),
         .init(id: 62, key: "air_charge", label: "Estimated air mass per cylinder event", unit: "mg/event", width: 4, factor: 1.0, offset: 0.0, format: "float", period: 1.0, quality: "estimated", note: "Calculated from airflow and RPM for four cylinders/four strokes; not ECU cylinder filling."),
     ]
     static let byID = Dictionary(uniqueKeysWithValues: all.map { ($0.id, $0) })

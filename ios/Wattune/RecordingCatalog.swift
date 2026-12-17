@@ -23,6 +23,8 @@ struct RecordingSummary: Identifiable, Sendable {
     let segmentIndex: Int?
     let source: RecordingSource
     let ending: RecordingEnding
+    var continuity: AcquisitionContinuity? = nil
+    var lostPackets: UInt32? = nil
 }
 
 struct RecordingGroup: Identifiable, Sendable {
@@ -126,17 +128,25 @@ enum RecordingCatalog {
         try handle.seek(toOffset: offset)
         let tail = try handle.read(upToCount: readLimit) ?? Data()
         var ending: RecordingEnding = .unknown
+        var continuity: AcquisitionContinuity?
+        var lostPackets: UInt32?
         // An incomplete final line remains unknown, even if its JSON parses.
         if tail.last == 10 {
             let lines = tail.split(separator: 10, omittingEmptySubsequences: false)
             if lines.count >= 2, let footer = row(Data(lines[lines.count - 2])),
                footer["type"] as? String == "end" {
+                if let values = footer["continuity"] as? [String: Any],
+                   let data = try? JSONSerialization.data(withJSONObject: values) {
+                    continuity = try? JSONDecoder().decode(AcquisitionContinuity.self, from: data)
+                }
+                lostPackets = (footer["sequence_gaps"] as? NSNumber)?.uint32Value
                 if footer["reason"] as? String == "stopped" { ending = .stopped }
                 if footer["reason"] as? String == "interrupted" { ending = .interrupted }
             }
         }
         return RecordingSummary(url: url, label: name.isEmpty ? fallback.label : String(name.prefix(80)),
             date: date(header["created_utc"]) ?? fallback.date, sizeBytes: Int64(clamping: size),
-            driveID: driveID, segmentIndex: index, source: source, ending: ending)
+            driveID: driveID, segmentIndex: index, source: source, ending: ending,
+            continuity: continuity, lostPackets: lostPackets)
     }
 }
