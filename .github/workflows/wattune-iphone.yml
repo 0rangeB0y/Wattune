@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   iphone:
-    runs-on: macos-26
+    runs-on: macos-15-intel
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -25,8 +25,6 @@ jobs:
           sparse-checkout: ios
       - name: Test the wire format and coverage model
         working-directory: ios
-        id: tests
-        continue-on-error: true
         run: |
           set -o pipefail
           xcodebuild -version
@@ -47,9 +45,6 @@ jobs:
               tail -n 40 "$RUNNER_TEMP/xcode.log"
               exit 1
             }
-      - name: Require passing Swift tests before packaging
-        if: steps.tests.outcome != 'success'
-        run: exit 1
       - name: Verify and package unsigned IPA for local signing
         run: |
           set -euo pipefail
@@ -58,11 +53,13 @@ jobs:
           mkdir -p "$RUNNER_TEMP/package/Payload" "$GITHUB_WORKSPACE/output"
           ditto "$built" "$app"
           test -x "$app/Wattune"
-          lipo -verify_arch arm64 "$app/Wattune"
           python3 - "$app/Info.plist" <<'PY'
           from pathlib import Path
-          import plistlib, sys
+          import plistlib, struct, sys
           path = Path(sys.argv[1])
+          with (path.parent / 'Wattune').open('rb') as binary:
+              header = struct.unpack('<II', binary.read(8))
+              assert header == (0xfeedfacf, 0x0100000c), 'Expected a thin arm64 iPhone executable'
           pl = plistlib.loads(path.read_bytes())
           assert pl['CFBundleIdentifier'] == 'com.wattune.phoneprototype'
           assert pl['CFBundleSupportedPlatforms'] == ['iPhoneOS']
