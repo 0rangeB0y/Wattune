@@ -178,6 +178,10 @@ final class DriveSync: NSObject, ObservableObject, URLSessionDataDelegate {
         for i in ledger.jobs.indices where ledger.jobs[i].owner == owner && !ledger.jobs[i].uploaded { ledger.jobs[i].nextAttempt = .distantPast }
         do { try save(); refresh() } catch { status = error.localizedDescription }
     }
+    func checkCoverage() {
+        lastCoverageFetch = .distantPast
+        refresh()
+    }
     func refresh() {
         guard healthy, restored, ledger.enabled, owner != nil, !busy, active.isEmpty else { return }
         busy = true
@@ -324,10 +328,8 @@ final class DriveSync: NSObject, ObservableObject, URLSessionDataDelegate {
         guard let id = fileID else { throw WireError.invalid("Missing coverage file identifier.") }
         let (data, response) = try await request(URL(string:"https://www.googleapis.com/drive/v3/files/\(id)?alt=media")!, "GET", token:access); try requireOK(response)
         if data.isEmpty { coverageStatus = "Coverage file created. Waiting for the Windows laptop."; return }
-        guard data.count <= 262144 else { throw WireError.invalid("Coverage report is too large.") }
-        let report = try JSONDecoder().decode(CoverageReport.self, from:data)
-        guard report.schema == 1, report.campaign == "unitronic-baseline-v1", report.vehicle_profile == "jetta-gli",
-              report.items.count <= 20, report.items.allSatisfy({ $0.achieved_minutes.isFinite && $0.target_minutes.isFinite && $0.achieved_minutes >= 0 && $0.target_minutes >= 0 }), owner == accountID else { throw WireError.invalid("Coverage profile does not match this baseline.") }
+        let report = try CoverageReport.validated(data)
+        guard owner == accountID else { throw WireError.invalid("Drive account changed during analysis.") }
         coverage = report; coverageStatus = "Latest laptop analysis received. Review when parked."
     }
     nonisolated func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
@@ -366,96 +368,192 @@ final class DriveSync: NSObject, ObservableObject, URLSessionDataDelegate {
     }
 }
 
-struct CoverageItem: Decodable, Identifiable {
-    let id: String
-    let label: String
-    let achieved_minutes: Double
-    let target_minutes: Double
-    let detail: String
+
+private struct CoverageDetails: View {
+    let group: CoverageGroup
+    var body: some View {
+        List {
+            Section {
+                ForEach(group.rows) { row in
+                    DisclosureGroup {
+                        Text(row.detail).font(.callout).foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 7) {
+                            Text(row.label).font(.subheadline.weight(.medium)).foregroundStyle(.primary)
+                            if let target = row.goal {
+                                ProgressView(value: min(row.value,target), total: target).tint(.teal)
+                                    .accessibilityLabel(row.label)
+                                    .accessibilityValue("\(row.display(row.value)) of \(row.display(target))")
+                                HStack {
+                                    Text("\(row.display(row.value)) / \(row.display(target))")
+                                    Spacer()
+                                    if row.met {
+                                        Label("Collected",systemImage:"checkmark").foregroundStyle(.teal)
+                                    } else {
+                                        Text("\(row.display(target-row.value)) left")
+                                    }
+                                }.font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                            } else {
+                                Text("\(row.display(row.value)) observed").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                            }
+                        }.padding(.vertical,5)
+                    }
+                }
+            } footer: {
+                Text("Estimates for this baseline. Observations without goals are for review. No driving maneuver is required.")
+            }
+        }.navigationTitle(group.label).navigationBarTitleDisplayMode(.inline)
+    }
 }
-struct CoverageReport: Decodable {
-    let schema: Int
-    let campaign: String
-    let vehicle_profile: String
-    let generated_utc: String
-    let accepted_recordings: Int
-    let excluded_recordings: Int
-    let items: [CoverageItem]
-    let review_notes: [String]
+
+private struct EngineCoverageGrid: View {
+    let plan: CoveragePlan
+    @State private var selected: Int?
+    private func band(_ edges: [Int], _ index: Int) -> String {
+        if index == 0 { return "<\(edges[0])" }
+        if index == edges.count { return "\(edges[index-1])+" }
+        return "\(edges[index-1])–\(edges[index]-1)"
+    }
+    private func seconds(_ ms: Int) -> String {
+        if ms == 0 { return "–" }
+        if ms < 100 { return "<0.1" }
+        return String(format: ms >= 100000 ? "%.0f" : "%.1f",Double(ms)/1000)
+    }
+    private func cell(_ index: Int) -> some View {
+        let value = plan.matrix_ms[index]
+        let scale = log(1 + Double(value)/1000) / log(1 + Double(max(1,plan.matrix_ms.max() ?? 1))/1000)
+        return Button { selected = index } label: {
+            Text(seconds(value)).font(.caption.monospacedDigit()).lineLimit(1)
+                .frame(minWidth: 55, maxWidth: .infinity, minHeight: 46)
+                .foregroundStyle(.primary)
+                .background(Color.teal.opacity(value == 0 ? 0.03 : 0.12 + scale * 0.44), in: RoundedRectangle(cornerRadius: 6))
+                .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.primary.opacity(selected == index ? 0.8 : 0),lineWidth: 1.5))
+        }.buttonStyle(.plain)
+            .accessibilityLabel("\(band(plan.rpm_edges,index/5)) RPM, \(band(plan.map_edges,index%5)) kilopascals")
+            .accessibilityValue(value == 0 ? "No data" : "\(seconds(value)) seconds")
+    }
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading,spacing: 16) {
+                Text("Warm running time in seconds").font(.headline)
+                Text("Rows show RPM. Columns show absolute intake manifold pressure in kPa, a proxy for load.").font(.subheadline).foregroundStyle(.secondary)
+                ScrollView(.horizontal,showsIndicators:true) {
+                    Grid(horizontalSpacing:4,verticalSpacing:4) {
+                        GridRow {
+                            Text("RPM").gridColumnAlignment(.trailing)
+                            ForEach(0..<5,id:\.self) { j in Text(band(plan.map_edges,j)).fixedSize() }
+                        }
+                        ForEach(Array((0..<6).reversed()),id:\.self) { i in
+                            GridRow {
+                                Text(band(plan.rpm_edges,i)).fixedSize()
+                                ForEach(0..<5,id:\.self) { j in cell(i*5+j) }
+                            }
+                        }
+                    }.font(.caption.monospacedDigit()).padding(.vertical,6)
+                }
+                if let i = selected {
+                    Text("\(band(plan.rpm_edges,i/5)) rpm · \(band(plan.map_edges,i%5)) kPa")
+                        .font(.subheadline.weight(.medium))
+                    Text(String(format: "%.3f seconds recorded",Double(plan.matrix_ms[i])/1000)).monospacedDigit()
+                }
+                Text("Darker cells have more data. A dash means no observations. Empty cells are not driving targets.").font(.callout)
+                Text("Only matched speed, RPM, pressure, fueling and ignition observations count. Each interval uses its midpoint. No interpolation across gaps.").font(.caption).foregroundStyle(.secondary)
+            }.padding()
+        }.navigationTitle("RPM and load").navigationBarTitleDisplayMode(.inline)
+    }
 }
+
 @MainActor
 struct CoveragePanel: View {
-    @ObservedObject var drive = DriveSync.shared
+    @ObservedObject private var drive = DriveSync.shared
+    @ObservedObject var logger: PhoneLogger
     private func analysisDate(_ value: String) -> String {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        var date = formatter.date(from: value)
-        if date == nil {
-            formatter.formatOptions = [.withInternetDateTime]
-            date = formatter.date(from: value)
+        return formatter.date(from: value)?.formatted(date: .abbreviated,time: .shortened) ?? "Time unavailable"
+    }
+    private func nextStep(_ report: CoverageReport) -> String {
+        let pending = report.groups.flatMap(\.goals).filter { !$0.met }
+        if pending.contains(where: { $0.id == "cold_starts" }) {
+            return "On your next cold start, begin recording while parked with ignition on and engine off. Wait for zero RPM before starting normally."
         }
-        return date?.formatted(date: .abbreviated, time: .shortened) ?? "Time unavailable"
+        if let row = pending.first(where: { $0.id == "warm_cruise" }), let target = row.goal {
+            return "Steady warm travel has \(row.display(target-row.value)) left. Normal trips count."
+        }
+        return pending.isEmpty ? "Review the observations and fault scan before making any decisions." : "Continue normal drives. Open each section for the remaining estimates."
+    }
+    @ViewBuilder private var scanStatus: some View {
+        if let scan = logger.faultReport {
+            VStack(alignment:.leading,spacing:5) {
+                Text("Latest parked scan").font(.subheadline.weight(.medium))
+                if let date = logger.faultReportDate { Text(date.formatted(date:.abbreviated,time:.shortened)).font(.caption) }
+                if scan.finished && !scan.truncated && scan.obd.allSatisfy({ $0 == 1 }) {
+                    Text("Stored \(scan.codes.filter { $0.kind == 1 }.count) · Pending \(scan.codes.filter { $0.kind == 2 }.count) · Permanent \(scan.codes.filter { $0.kind == 3 }.count)").font(.caption)
+                } else { Text("Incomplete scan. Review unread results in Faults.").font(.caption).foregroundStyle(.orange) }
+            }
+        } else { Text("No saved fault scan. Use Faults when parked with ignition on and engine off.").font(.callout) }
     }
     var body: some View {
         Group {
             if let report = drive.coverage {
                 Section {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Label("Unitronic baseline", systemImage: "chart.bar.xaxis").font(.headline)
-                        Text("Jetta GLI").foregroundStyle(.secondary)
-                        Text("Last analyzed \(analysisDate(report.generated_utc))").font(.caption).foregroundStyle(.secondary)
-                    }.padding(.vertical, 4)
+                    VStack(alignment:.leading,spacing:8) {
+                        Text("Jetta GLI · Unitronic baseline").font(.headline)
+                        Text("Analyzed \(analysisDate(report.generated_utc))").font(.caption).foregroundStyle(.secondary)
+                        Text(nextStep(report)).font(.callout)
+                    }.padding(.vertical,4)
                 }
-                Section("Driving coverage") {
-                    ForEach(report.items) { item in
-                        DisclosureGroup {
-                            Text(item.detail).font(.callout).foregroundStyle(.secondary)
+                Section("Estimated collection goals") {
+                    ForEach(report.groups) { group in
+                        NavigationLink {
+                            CoverageDetails(group:group)
                         } label: {
-                            VStack(alignment: .leading, spacing: 8) {
-                                Text(item.label).font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
-                                if item.target_minutes > 0 {
-                                    ProgressView(value: min(item.achieved_minutes, item.target_minutes), total: item.target_minutes)
-                                        .tint(.teal)
-                                        .accessibilityLabel(item.label)
-                                        .accessibilityValue(String(format: "%.1f of %.1f minutes collected", item.achieved_minutes, item.target_minutes))
-                                    HStack {
-                                        Text(String(format: "%.1f / %.1f min", item.achieved_minutes, item.target_minutes))
-                                        Spacer()
-                                        Text(item.achieved_minutes >= item.target_minutes ? "Target collected" : String(format: "%.0f min remaining", ceil(item.target_minutes - item.achieved_minutes)))
-                                    }.font(.caption).foregroundStyle(.secondary)
-                                } else {
-                                    Text("Needs review").font(.caption).foregroundStyle(.secondary)
+                            HStack(spacing:12) {
+                                Image(systemName:group.icon).foregroundStyle(.teal).frame(width:24)
+                                VStack(alignment:.leading,spacing:6) {
+                                    Text(group.label).font(.subheadline.weight(.medium))
+                                    Text("\(group.collected) of \(group.goals.count) goals collected").font(.caption).foregroundStyle(.secondary)
+                                    if let first = group.goals.first(where: { !$0.met }), let target = first.goal {
+                                        Text("\(first.label) · \(first.display(target - first.value)) left")
+                                            .font(.caption).foregroundStyle(.secondary)
+                                    }
                                 }
-                            }.padding(.vertical, 5)
+                            }.padding(.vertical,4)
                         }
                     }
+                    if let plan = report.plan {
+                        NavigationLink { EngineCoverageGrid(plan:plan) } label: {
+                            Label("RPM and load",systemImage:"square.grid.3x3")
+                        }
+                    } else {
+                        Text("Waiting for the expanded laptop report. The original timers are still available.").font(.caption)
+                    }
                 }
-                Section {
-                    DisclosureGroup("What still needs review") {
-                        ForEach(Array(report.review_notes.enumerated()), id: \.offset) { _, note in
-                            Text(note).font(.callout).foregroundStyle(.secondary)
+                Section("Review separately") {
+                    scanStatus
+                    DisclosureGroup("Observations and open checks") {
+                        ForEach(Array(report.review_notes.enumerated()),id:\.offset) { _, note in
+                            if report.plan == nil || !report.groups.contains(where: { note.hasPrefix($0.label + " · ") }) {
+                                Text(note).font(.callout).foregroundStyle(.secondary)
+                            }
                         }
                     }
                     DisclosureGroup("Analysis details") {
-                        LabeledContent("Recordings included", value: String(report.accepted_recordings))
-                        LabeledContent("Recordings excluded", value: String(report.excluded_recordings))
-                        Text("Simulations, incomplete recordings and other unsuitable files may be excluded.").font(.caption).foregroundStyle(.secondary)
+                        LabeledContent("Included files",value:String(report.accepted_recordings))
+                        LabeledContent("Excluded files",value:String(report.excluded_recordings))
+                        Text("Simulations, incomplete recordings and mismatched software are excluded. Keep future calibrations separate.").font(.caption)
                         Text(drive.coverageStatus).font(.caption).foregroundStyle(.secondary)
                     }
                 }
             } else {
-                Section {
-                    VStack(alignment: .leading, spacing: 12) {
-                        Image(systemName: "chart.bar.doc.horizontal").font(.largeTitle).foregroundStyle(.teal)
-                        Text("Your driving checklist").font(.headline)
-                        Text(drive.account.isEmpty ? "Connect Google Drive in Settings, then upload a recording to begin." : "After a recording uploads, your Windows laptop will analyze it and send your checklist here.")
-                            .font(.callout).foregroundStyle(.secondary)
-                        Text("Keep the laptop awake with Google Drive running.").font(.caption).foregroundStyle(.secondary)
-                    }.padding(.vertical, 12)
+                Section("Your driving checklist") {
+                    Text(drive.account.isEmpty ? "Connect Google Drive in Settings, then upload a recording to begin." : "Upload a recording and keep the Windows laptop awake with Google Drive running.")
+                    Text(drive.coverageStatus).font(.caption).foregroundStyle(.secondary)
                 }
             }
             Section {
-                Text("Review this checklist when parked. Collection targets help build useful data; reaching them does not approve a tune.").font(.caption).foregroundStyle(.secondary)
+                Text("Review when parked. These estimates measure data collected. They cannot establish engine health or approve a tune.").font(.caption).foregroundStyle(.secondary)
             }
         }
     }

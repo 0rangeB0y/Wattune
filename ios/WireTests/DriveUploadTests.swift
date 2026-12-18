@@ -2,6 +2,35 @@ import XCTest
 @testable import WattuneWire
 
 final class DriveUploadTests: XCTestCase {
+    private func coverage(plan: [String:Any]? = nil, campaign: String = "unitronic-baseline-v1") throws -> Data {
+        let row: [String:Any] = ["id":"idle","label":"Idle","achieved_minutes":4.15,"target_minutes":5,"detail":"Warm"]
+        var data: [String:Any] = ["schema":1,"campaign":campaign,"vehicle_profile":"jetta-gli",
+            "generated_utc":"2026-12-17T15:04:05.001+00:00","accepted_recordings":1,
+            "excluded_recordings":0,"items":[row],"review_notes":[]]
+        if let plan = plan { data["plan"] = plan }
+        return try JSONSerialization.data(withJSONObject:data)
+    }
+    func testCoverageLegacyAndWrongCampaign() throws {
+        let report = try CoverageReport.validated(coverage())
+        XCTAssertNil(report.plan)
+        XCTAssertEqual(report.groups[0].rows[0].display(249),"4m 9s")
+        XCTAssertThrowsError(try CoverageReport.validated(coverage(campaign:"other")))
+    }
+    func testCoverageRejectsInvalidGridAndDistinguishesObservations() throws {
+        let a: [String:Any] = ["id":"cold","label":"Starts","detail":"Measured","value":1,"goal":3,"unit":"count"]
+        let b: [String:Any] = ["id":"pedal","label":"Pedal","detail":"Measured","value":3.73,"unit":"seconds"]
+        let group: [String:Any] = ["id":"engine","label":"Engine","rows":[a,b]]
+        var plan: [String:Any] = ["version":1,"groups":[group],"matrix_ms":Array(repeating:0,count:30),
+            "rpm_edges":[1500,2500,3500,4500,5500],"map_edges":[80,120,160,200]]
+        let report = try CoverageReport.validated(coverage(plan:plan))
+        XCTAssertEqual(report.groups[0].goals.count,1)
+        XCTAssertEqual(report.groups[0].collected,0)
+        XCTAssertEqual(report.groups[0].rows[1].display(3.73),"3.7s")
+        plan["matrix_ms"] = [0]
+        XCTAssertThrowsError(try CoverageReport.validated(coverage(plan:plan)))
+        plan["matrix_ms"] = Array(repeating:-1,count:30)
+        XCTAssertThrowsError(try CoverageReport.validated(coverage(plan:plan)))
+    }
     func testResumeOffsets() throws {
         XCTAssertEqual(try DriveUploadRules.resumeOffset(nil, size: 100), 0)
         XCTAssertEqual(try DriveUploadRules.resumeOffset("bytes=0-49", size: 100), 50)

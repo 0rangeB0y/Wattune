@@ -17,14 +17,15 @@ import tempfile
 import time
 
 from import_recording import read_journal
+import drive_coverage
 
 CAMPAIGN = 'unitronic-baseline-v1'
 REPORT_NAME = 'Wattune-coverage-v1.json'
 TARGETS = {
-    'warm_idle': ('Fully warm idle', 5, 'Oil and coolant at least 80 C; stationary with engine running.'),
+    'warm_idle': ('Fully warm idle', 5, 'Stationary with the engine running and both oil and coolant at 80°C or more. Normal stops count.'),
     'warm_cruise': ('Fully warm steady driving', 20, 'Moving at 20+ km/h with speed varying by no more than 5 km/h across a full 10-second window.'),
     'stop_go': ('Stop-and-go operation', 15, 'Complete 60-second windows with repeated transitions between stationary and moving. No stale speed samples.'),
-    'warm_operation': ('Fully warm operation', 30, 'Oil and coolant at least 80 C. A provisional baseline collection target, not a mechanical safety threshold.'),
+    'warm_operation': ('Fully warm operation', 30, 'Oil and coolant at least 80°C. A baseline collection estimate only.'),
 }
 
 def diagnostic_context(events, channels):
@@ -99,7 +100,8 @@ def analyze(parsed):
         gaps = [b['elapsed_mono_s']-a['elapsed_mono_s'] for a,b in zip(rows, rows[1:])]
         duration = rows[-1]['elapsed_mono_s']-rows[0]['elapsed_mono_s']
         metrics[key] = {'samples':len(rows), 'average_hz': (len(rows)-1)/duration if duration else 0,
-                        'longest_gap_s':max(gaps, default=0)}
+                        'longest_gap_s':max(gaps, default=0),
+                        'gaps_over_second':sum(round(g,3)>1 for g in gaps) if key in ('rpm','speed') else 0}
     # Conservative one-second observations. Missing data is never forward-filled
     # beyond its channel-specific freshness budget. Segment boundaries do not count.
     # Reject every interval crossing a known speed or RPM hole, including
@@ -152,7 +154,9 @@ def analyze(parsed):
     return {'session_id':parsed['header']['id'], 'sha256':parsed['sha256'], 'stream':parsed['stream'],
             'start':events[0]['timestamp_utc'], 'end':events[-1]['timestamp_utc'],
             'eligible':not reasons,'reasons':reasons, 'seconds':totals, 'channels':metrics,
-            'drive_id':parsed['header'].get('drive_id'),
+            'drive_id':parsed['header'].get('drive_id'), 'segment_index':parsed['header'].get('segment_index'),
+            'legacy_campaign':'campaign' not in parsed['header'],
+            'extra':drive_coverage.segment(channels,start,end,blocked) if not reasons else None,
             'sampling':sampling_context(parsed,channels), 'diagnostics':diagnostic_context(events,channels),
             'samples':len(events), 'missing':parsed['missing'], 'duplicates':parsed['duplicates']}
 
@@ -172,8 +176,11 @@ def report(summaries, errors=()):
             excluded.append(item | {'reasons':item['reasons']+(['Overlapping adapter stream'] if overlaps else [])}); continue
         accepted.append(item)
     totals={key:sum(s['seconds'][key] for s in accepted)/60 for key in TARGETS}
+    plan=drive_coverage.plan(accepted,TARGETS)
     boundaries=between_files(accepted)
     notes=[]
+    legacy=sum(s.get('legacy_campaign',False) for s in accepted)
+    if legacy: notes.append(f'{legacy} older files have no campaign tag and are assumed to be Unitronic baseline. Verify their source before comparisons.')
     if boundaries:
         longest=max(b['seconds'] for b in boundaries)
         notes.append(f'Possible gaps between recordings over 1 s: {len(boundaries)}. Longest {longest:.1f} s. Separate starts can also cause this.')
@@ -197,12 +204,16 @@ def report(summaries, errors=()):
         notes.append('The repeated 6.666 low-side value is unavailable for fuel-pressure assessment. Raw readings are retained.')
     notes += [
         'These provisional targets describe baseline coverage only. No tune-ready score is produced.',
-        'Cold-start/warm-up cycles, moderate acceleration and gear-change behavior still need human review.',
-        'Higher-load coverage requires a separate closed-course test plan and human review; no automatic pull quota.',
+        'Likely shifts use raw gear codes and RPM relative to speed. Review gear changes and torque interventions separately.',
+        'Controlled full-load testing and calibration review remain separate. No high-load driving quota.',
         'Low-pressure fuel, wastegate direction and live misfire interpretation remain unverified.',
         'This campaign is for the current Unitronic baseline. Do not mix future stock/custom tunes into it.',
         'File rollover pauses collection briefly. Segment boundaries and stale periods receive no coverage credit.',
     ]
+    # Earlier phone builds can still show event goals through review notes.
+    for group in plan['groups'][1:3]:
+        notes.append(group['label']+' · '+', '.join(
+            f"{r['label']} {r['value']}/{r['goal']}" for r in group['rows']))
     if errors: notes.append(f'{len(errors)} source file(s) could not be analyzed; retained for retry.')
     critical=('rpm','speed','vw_lambda_actual','vw_rail_actual','vw_boost_actual')
     for key in critical:
@@ -213,7 +224,7 @@ def report(summaries, errors=()):
             'generated_utc':datetime.now(timezone.utc).isoformat(),
             'accepted_recordings':len(accepted), 'excluded_recordings':len(excluded)+len(errors),
             'items':[{'id':k,'label':label,'achieved_minutes':round(totals[k],2),'target_minutes':target,'detail':detail} for k,(label,target,detail) in TARGETS.items()],
-            'review_notes':notes, 'possible_gaps':boundaries[-30:],
+            'review_notes':notes, 'possible_gaps':boundaries[-30:], 'plan':plan,
             'recordings':[{k:s[k] for k in ('session_id','samples','missing','duplicates','reasons','sampling')}
                           for s in sorted(accepted+excluded,key=lambda s:s['start'])[-100:]]}
 
@@ -227,7 +238,7 @@ def cycle(source, cache_path):
     for file in sorted(source.glob('*.wattune')):
         if file.name=='Active.wattune' or file.is_symlink(): continue
         try:
-            stat=file.stat(); stamp=f'continuity-1:{stat.st_size}:{stat.st_mtime_ns}'
+            stat=file.stat(); stamp=f'coverage-4:{stat.st_size}:{stat.st_mtime_ns}'
             if time.time()-stat.st_mtime<5: continue
             if cache.get(file.name,{}).get('stamp')==stamp:
                 entry=cache[file.name]

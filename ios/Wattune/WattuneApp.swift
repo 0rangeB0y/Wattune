@@ -27,8 +27,8 @@ struct LoggerView: View {
             NavigationStack { RecordingLibraryView(logger: logger) }
                 .tabItem { Label("Recordings", systemImage: "tray.full") }.tag(1)
             NavigationStack {
-                List { CoveragePanel() }.navigationTitle("Coverage")
-                    .toolbar { Button { DriveSync.shared.refresh() } label: { Image(systemName: "arrow.clockwise") }.accessibilityLabel("Check for coverage updates") }
+                List { CoveragePanel(logger: logger) }.navigationTitle("Coverage")
+                    .toolbar { Button { DriveSync.shared.checkCoverage() } label: { Image(systemName: "arrow.clockwise") }.accessibilityLabel("Check for coverage updates") }
             }.tabItem { Label("Coverage", systemImage: "chart.bar.xaxis") }.tag(2)
             NavigationStack { FaultsView(logger: logger) }
                 .tabItem { Label("Faults", systemImage: "exclamationmark.triangle") }.tag(4)

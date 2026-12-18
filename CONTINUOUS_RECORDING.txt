@@ -1,4 +1,55 @@
-Wattune 0.6.1 - continuous segments and baseline coverage
+Wattune 0.7.0 - continuous segments and baseline coverage
+
+Coverage uses provisional estimates for the current GLI Unitronic campaign.
+The Windows watcher reads saved journals and replaces the contents of the
+existing Drive report. No new adapter firmware or Drive permissions are
+needed for this update. The report retains the original four items for
+older clients. The new phone build reads the optional plan and the most
+recent local parked fault scan. Fault scans stay on the phone.
+
+21 estimated collection goals
+-----------------------------
+Everyday driving
+  5 min warm idle, 20 min steady warm travel, 15 min stop-and-go,
+  30 min fully warm operation. Time can count toward multiple goals.
+Starts and temperature
+  3 cold starts, 2 cold-to-warm observations, 3 warm restarts, 2 separate
+  ambient temperature bands with 10 min warm travel each and 2 naturally
+  occurring stops with elevated intake temperature. Begin recording before
+  an ordinary start. Wait for zero RPM and fresh temperature readings.
+Acceleration and shifts
+  12 moderate acceleration and 12 lift-off events, 15 probable gear changes,
+  2 groups of three comparable moderate events. Raw gear codes are unmapped.
+  Matching conditions do not establish that response is repeatable.
+Performance data
+  20 min aligned critical signals, 5 min each of paired boost, fueling and
+  ignition under moderate pedal input, 10 min each of warm torque and
+  wastegate data. Review signal definitions and values separately.
+Health and data quality
+  3 min of warm idle trims and 10 min of warm moving trims. Faults, monitor
+  readings, sensor availability, rates and gaps have no completion score.
+
+The app displays 10 descriptive observations when all signals are present.
+High pedal and manifold pressure have no driving quotas. The RPM and absolute
+manifold pressure grid uses the midpoint of consecutive pedal observations at
+most 200 ms apart. Both endpoints require RPM, speed, manifold pressure, boost,
+lambda, rail, average timing and four cylinder corrections within 100 ms, plus
+recent oil and coolant of at least 80 C. Totals are stored in milliseconds.
+A blank cell means no qualifying time. Do not try to fill every cell.
+
+Only eligible files enter the estimates. No intervals across files receive
+time credit. A cold observation can carry into the next numbered segment
+of the same drive within two seconds. An engine-off reading or a known
+gap in speed or RPM breaks that observation. Earlier untagged recordings
+retain their historical baseline assumption and are flagged for review.
+
+Build and test from the repository root on the Mac with
+  cd ios
+  swift test
+  open Wattune.xcodeproj
+Run the Wattune scheme with the same signing team and app identifier.
+Review Coverage when parked, then check Faults for the scan timestamp and
+individual codes. Keep the current campaign separate before changing tunes.
 
 Keep the phone near the adapter. Start while parked and stop before turning
 off the ignition. Leave the A0 powered until the phone reports a saved file.
@@ -82,10 +133,9 @@ phone logs without a campaign tag are assumed to belong to the current Unitronic
 baseline; change the campaign/profile implementation before stock/custom tuning.
 VIN is not verified. Do not combine other cars' logs in this folder.
 
-Cold starts, moderate acceleration, gear changes, questionable sensors and
-higher-load closed-course work remain human-review items. No automatic 'hard
-pull' quota, tune-ready verdict, diagnostic requests or calibration changes can
-arrive through the report. Counts alone cannot establish calibration safety.
+Review starts, shifts, sensor interpretation and higher-load data separately.
+The report carries measurements only. It cannot initiate a diagnostic read
+or make a calibration change. Counts alone cannot establish calibration safety.
 
 Validation and rollout:
 - Run Python: python -m unittest discover -s tests
