@@ -1,0 +1,77 @@
+name: Wattune iPhone build
+on:
+  workflow_dispatch:
+  push:
+    branches: [codex/recording-continuity]
+    paths:
+      - 'ios/**'
+      - '.github/workflows/wattune-iphone.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  iphone:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: ios
+      - name: Test the wire format and coverage model
+        working-directory: ios
+        run: |
+          xcodebuild -version
+          swift test
+      - name: Compile for a physical iPhone without signing
+        working-directory: ios
+        run: |
+          set -o pipefail
+          xcodebuild -project Wattune.xcodeproj -scheme Wattune -configuration Release \
+            -destination 'generic/platform=iOS' -sdk iphoneos \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build | tee "$RUNNER_TEMP/xcode.log" | grep -E 'error:|warning:|BUILD |Resolving|Resolved source packages' || {
+              tail -n 40 "$RUNNER_TEMP/xcode.log"
+              exit 1
+            }
+      - name: Verify and package unsigned IPA for local signing
+        run: |
+          set -euo pipefail
+          built="$RUNNER_TEMP/DerivedData/Build/Products/Release-iphoneos/Wattune.app"
+          app="$RUNNER_TEMP/package/Payload/Wattune.app"
+          mkdir -p "$RUNNER_TEMP/package/Payload" "$GITHUB_WORKSPACE/output"
+          ditto "$built" "$app"
+          test -x "$app/Wattune"
+          lipo -verify_arch arm64 "$app/Wattune"
+          python3 - "$app/Info.plist" <<'PY'
+          from pathlib import Path
+          import plistlib, sys
+          path = Path(sys.argv[1])
+          pl = plistlib.loads(path.read_bytes())
+          assert pl['CFBundleIdentifier'] == 'com.wattune.phoneprototype'
+          assert pl['CFBundleSupportedPlatforms'] == ['iPhoneOS']
+          assert 'bluetooth-central' in pl['UIBackgroundModes']
+          assert pl.get('NSBluetoothAlwaysUsageDescription')
+          client = pl['GIDClientID']
+          assert client.endswith('.apps.googleusercontent.com')
+          scheme = '.'.join(reversed(client.split('.')))
+          assert any(scheme in row['CFBundleURLSchemes'] for row in pl['CFBundleURLTypes'])
+          assert not (path.parent / 'embedded.mobileprovision').exists()
+          print('Version', pl['CFBundleShortVersionString'], 'build', pl['CFBundleVersion'])
+          PY
+          cd "$RUNNER_TEMP/package"
+          dest="$GITHUB_WORKSPACE/output/Wattune.ipa"
+          /usr/bin/zip -qry "$dest" Payload
+          /usr/bin/unzip -tq "$dest"
+          cd "$GITHUB_WORKSPACE/output"
+          shasum -a 256 Wattune.ipa | tee Wattune.ipa.sha256
+      - name: Save IPA and SHA-256
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Wattune-iPhone
+          path: output/
+          retention-days: 5
+          if-no-files-found: error
+          compression-level: 0
