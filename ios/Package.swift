@@ -4,6 +4,7 @@ import PackageDescription
 // Pure protocol tests can run on a Mac independently of app signing.
 let package = Package(
     name: "WattuneWire",
+    platforms: [.macOS(.v12), .iOS(.v16)],
     products: [.library(name: "WattuneWire", targets: ["WattuneWire"])],
     targets: [
         .target(name: "WattuneWire", path: "Wattune",

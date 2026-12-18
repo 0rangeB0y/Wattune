@@ -21,9 +21,15 @@ jobs:
           sparse-checkout: ios
       - name: Test the wire format and coverage model
         working-directory: ios
+        id: tests
+        continue-on-error: true
         run: |
+          set -o pipefail
           xcodebuild -version
-          swift test
+          swift test 2>&1 | tee "$RUNNER_TEMP/tests.log" || {
+              awk '/error:|failed|XCTAssert|Fatal error/{if(n++<12) print "::error::" substr($0,1,400)}' "$RUNNER_TEMP/tests.log"
+              exit 1
+          }
       - name: Compile for a physical iPhone without signing
         working-directory: ios
         run: |
@@ -32,10 +38,14 @@ jobs:
             -destination 'generic/platform=iOS' -sdk iphoneos \
             -derivedDataPath "$RUNNER_TEMP/DerivedData" \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
-            build | tee "$RUNNER_TEMP/xcode.log" | grep -E 'error:|warning:|BUILD |Resolving|Resolved source packages' || {
+            build 2>&1 | tee "$RUNNER_TEMP/xcode.log" | grep -E 'error:|warning:|BUILD |Resolving|Resolved source packages' || {
+              awk '/error:|failed|XCTAssert|Fatal error/{if(n++<12) print "::error::" substr($0,1,400)}' "$RUNNER_TEMP/xcode.log"
               tail -n 40 "$RUNNER_TEMP/xcode.log"
               exit 1
             }
+      - name: Require passing Swift tests before packaging
+        if: steps.tests.outcome != 'success'
+        run: exit 1
       - name: Verify and package unsigned IPA for local signing
         run: |
           set -euo pipefail
