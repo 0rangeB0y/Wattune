@@ -3,6 +3,11 @@ import XCTest
 @testable import WattuneWire
 
 final class RecordingCatalogTests: XCTestCase {
+    // macOS can return /private/var for a /var temporary directory, and
+    // enumerated URLs may have a base URL. Compare the actual on-disk paths.
+    private func filePath(_ url: URL) -> String {
+        url.absoluteURL.resolvingSymlinksInPath().standardizedFileURL.path
+    }
     private var directory: URL!
     override func setUpWithError() throws {
         directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -41,19 +46,19 @@ final class RecordingCatalogTests: XCTestCase {
         for line in lines { output.append(line); output.append(10) }
         try output.write(to: url)
         let rows = RecordingCatalog.scan(directory: directory)
-        let saved = try XCTUnwrap(rows.first { $0.url == url })
+        let saved = try XCTUnwrap(rows.first { filePath($0.url) == filePath(url) })
         XCTAssertEqual(saved.continuity?.longestSpeedMs, 16689)
         XCTAssertEqual(saved.continuity?.speedGaps, 1)
         XCTAssertEqual(saved.continuity?.reduced, true)
         XCTAssertEqual(saved.lostPackets, 0)
-        XCTAssertNil(rows.first { $0.url != url }?.continuity)
+        XCTAssertNil(rows.first { filePath($0.url) != filePath(url) }?.continuity)
     }
     func testHeaderDatesOverrideRandomFilenamesAndDiskModificationDates() throws {
         let older = try write("ZZZ.wattune", date:"2026-12-07T12:00:00Z")
         let newer = try write("AAA.wattune", date:"2026-12-08T12:00:00.100Z")
         try FileManager.default.setAttributes([.modificationDate:Date()], ofItemAtPath:older.path)
         let rows = RecordingCatalog.scan(directory: directory)
-        XCTAssertEqual(rows.map(\.url), [newer, older])
+        XCTAssertEqual(rows.map { filePath($0.url) }, [newer, older].map(filePath))
         XCTAssertEqual(rows[0].ending, .stopped)
         XCTAssertEqual(rows[0].source, .car)
     }
@@ -61,8 +66,8 @@ final class RecordingCatalogTests: XCTestCase {
         let car = try write("SIMULATION.wattune", label:"Simulation throughput")
         let demo = try write("Real car.wattune", label:"Car drive", demo:true)
         let rows = RecordingCatalog.scan(directory:directory)
-        XCTAssertEqual(rows.first { $0.url == car }?.source, .car)
-        XCTAssertEqual(rows.first { $0.url == demo }?.source, .simulation)
+        XCTAssertEqual(rows.first { filePath($0.url) == filePath(car) }?.source, .car)
+        XCTAssertEqual(rows.first { filePath($0.url) == filePath(demo) }?.source, .simulation)
     }
     func testActiveAndOtherFilesAreExcludedAndMalformedFilesRemainAccessible() throws {
         _ = try write("Active.wattune")
@@ -73,7 +78,7 @@ final class RecordingCatalogTests: XCTestCase {
         try FileManager.default.setAttributes([.modificationDate:timestamp], ofItemAtPath:corrupt.path)
         let rows = RecordingCatalog.scan(directory:directory)
         XCTAssertEqual(rows.count,1)
-        XCTAssertEqual(rows[0].url,corrupt)
+        XCTAssertEqual(filePath(rows[0].url), filePath(corrupt))
         XCTAssertEqual(rows[0].source,.unknown)
         XCTAssertEqual(rows[0].ending,.unknown)
         XCTAssertEqual(rows[0].date.timeIntervalSince1970,timestamp.timeIntervalSince1970,accuracy:1)
@@ -106,7 +111,7 @@ final class RecordingCatalogTests: XCTestCase {
         _ = try write("invalid-two.wattune",drive:"not-a-drive")
         let groups = RecordingCatalog.groups(RecordingCatalog.scan(directory:directory))
         XCTAssertEqual(groups.count,5)
-        XCTAssertEqual(groups[0].recordings.map(\.url),[first,second])
+        XCTAssertEqual(groups[0].recordings.map { filePath($0.url) }, [first, second].map(filePath))
         XCTAssertEqual(groups[0].source,.car)
     }
     func testEmptyDirectoryHasNoRecordings() {
