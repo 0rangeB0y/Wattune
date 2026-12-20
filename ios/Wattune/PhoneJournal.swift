@@ -8,6 +8,7 @@ final class PhoneJournal {
     let url: URL
     let stream: UInt32
     let identity: RecordingIdentity
+    let verifiedProfile: VehicleProfile?
     private(set) var continuity = AcquisitionContinuity()
     private(set) var shutdown = ParkedShutdown()
     private var handle: FileHandle?
@@ -38,7 +39,19 @@ final class PhoneJournal {
         return FileManager.default.fileExists(atPath: active.path) ? try PhoneJournal(existing: active) : nil
     }
     init(label: String, stream: UInt32, driveID: String = UUID().uuidString, segment: Int = 1,
-         continuous: Bool = false, simulationRate: UInt32? = nil) throws {
+         continuous: Bool = false, simulationRate: UInt32? = nil, vinReceipt: Data?) throws {
+        // Simulations use the GLI channel layout only, never a verified vehicle.
+        if let rate = simulationRate {
+            guard [200, 400].contains(rate), vinReceipt == nil else { throw WireError.invalid("Invalid simulation request.") }
+            verifiedProfile = nil
+        } else {
+            guard let bytes = vinReceipt,
+                  let selected = VINRequest(purpose: .recording, nonce: stream).result(bytes)?.profile else {
+                throw WireError.invalid("VIN verification required for this recording.")
+            }
+            verifiedProfile = selected
+        }
+        let layout = verifiedProfile ?? .gli
         try Self.prepareDirectory()
         self.stream = stream
         url = Self.directory.appendingPathComponent("Active.wattune")
@@ -48,14 +61,15 @@ final class PhoneJournal {
             throw WireError.invalid("Cannot create the phone recording.")
         }
         handle = try FileHandle(forWritingTo: url)
-        let header: [String: Any] = ["type": "session", "schema": 1, "id": UUID().uuidString,
-                    "created_utc": Self.timestamp(), "vehicle_profile": "jetta-gli",
+        var header: [String: Any] = ["type": "session", "schema": 1, "id": UUID().uuidString,
+                    "created_utc": Self.timestamp(), "vehicle_profile": layout.rawValue,
                     "label": String((label.isEmpty ? "Phone drive" : label).prefix(80)), "stream_id": stream,
-                    "drive_id": driveID, "segment_index": segment, "campaign": "unitronic-baseline-v1",
+                    "drive_id": driveID, "segment_index": segment, "campaign": layout.campaign,
                     "app_version": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown",
                     "app_build": Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "unknown",
                     "continuous": continuous, "simulation_rate": simulationRate ?? 0,
                     "ble_transport": "ordered-v4-bounded-controls"]
+        if let receipt = vinReceipt { header["vin_check"] = receipt.hex }
         identity = RecordingIdentity(header: header)
         try append(header)
     }
@@ -87,6 +101,7 @@ final class PhoneJournal {
         guard let header = try nextRow(), header["type"] as? String == "session",
               let id = header["stream_id"] as? NSNumber, id.uint32Value != 0 else { throw WireError.invalid("Invalid saved recording.") }
         stream = id.uint32Value
+        verifiedProfile = VINRequest.verifiedProfile(header: header, stream: id.uint32Value, simulated: false)
         identity = RecordingIdentity(header: header)
         while let row = try nextRow() {
             // A crash after the final durable footer but before rename is recoverable.
@@ -118,6 +133,7 @@ final class PhoneJournal {
     private func check(_ packet: BLEPacket) throws -> Bool {
         guard packet.stream == stream else { throw WireError.invalid("The adapter stream changed. Save this recording as interrupted.") }
         if let wireVersion = wireVersion, packet.version != wireVersion { throw WireError.invalid("Wire format changed during recording.") }
+        if verifiedProfile != nil && packet.demo { throw WireError.invalid("Simulation cannot carry a verified profile.") }
         if let demo = demo, packet.demo != demo { throw WireError.invalid("Recording source changed.") }
         if packet.kind == 2 {
             guard packet.sequence >= lastSequence, packet.sequence >= (lastStatus?.sequence ?? 0) else { throw WireError.invalid("Adapter status moved backwards.") }

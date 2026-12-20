@@ -40,7 +40,12 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
         guard ready, faultSupported, !recording, !stopping, !rolloverPending, !adapterActive, buffered == 0, !faultScanning else {
             faultMessage = "Connect the adapter and finish saving any recording before scanning."; return
         }
-        faultRun = UInt32.random(in: 1...UInt32.max); faultBytes = Data(); faultLength = 0
+        guard !checkingVIN else { return }
+        faultMessage = "Checking the vehicle VIN…"
+        checkVIN(.scan)
+    }
+    private func beginFaultScan(run: UInt32) {
+        faultRun = run; faultBytes = Data(); faultLength = 0
         faultScanning = true; faultProgress = 0; faultDeadline = ProcessInfo.processInfo.systemUptime + 180
         faultMessage = "Checking parked/engine-off conditions, then scanning modules…"
         faultWrite([1] + faultWord(faultRun), kind: 1)
@@ -192,7 +197,135 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
         attempt += 1
         connectionTimeout?.cancel(); connectionTimeout = nil
     }
-    private func resetControlWrites() { controlOutbox.reset(); commandStartedAt = nil }
+    @Published private(set) var vinState: VINState = .unchecked
+    @Published private(set) var savedCars = SavedCars()
+    @Published var carToAdd: CarIdentity?
+    var otherCar: CarIdentity? { ready ? vinState.otherCar : nil }
+    var savedCarName: String? { otherCar.flatMap { savedCars.name(for: $0) } }
+    var canAddCar: Bool { canIdentify && otherCar != nil && savedCarName == nil }
+    func showAddCar() {
+        if canAddCar { carToAdd = otherCar }
+    }
+    func addCar(_ car: CarIdentity, name: String) {
+        guard carToAdd == car, otherCar == car, canAddCar,
+              progress.fresh(at: ProcessInfo.processInfo.systemUptime) else {
+            carToAdd = nil
+            message = "Check the VIN again before adding a car."
+            return
+        }
+        guard savedCars.add(car, name: name) else { return }
+        carToAdd = nil
+        message = "Profile saved. Wattune will select it automatically with this A0."
+    }
+    func forgetCar(_ car: CarIdentity) {
+        savedCars.forget(car)
+        if otherCar == car { message = "Profile removed from this iPhone." }
+    }
+    private enum Intent {
+        case preview, record(String, Bool), scan
+        var purpose: VINRequest.Purpose {
+            switch self {
+            case .preview: return .preview
+            case .record: return .recording
+            case .scan: return .scan
+            }
+        }
+    }
+    private var pendingVIN: (request: VINRequest, intent: Intent, deadline: Double, retries: Int)?
+    private var previewPending = true
+    var checkingVIN: Bool { vinState == .checking }
+    var profile: VehicleProfile? { ready ? vinState.profile : nil }
+    var vehicleName: String {
+        if recording && simulated { return "Simulation" }
+        if checkingVIN { return "Identifying car…" }
+        if let name = savedCarName { return name }
+        return profile?.name ?? (otherCar != nil || vinState == .unknown ? "Unknown car" : "No car selected")
+    }
+    var vehicleDetail: String {
+        if recording && simulated { return "Generated data · No vehicle selected" }
+        if !ready { return VINState.unchecked.detail }
+        if recording && profile == nil { return "No verified VIN for this recording." }
+        if savedCarName != nil { return "VIN recognized · Measurements and scans aren’t configured for this car yet." }
+        return vinState.detail
+    }
+    var canIdentify: Bool {
+        ready && adapterStatusConfirmed && !recording && !stopping && !rolloverPending &&
+        !adapterActive && buffered == 0 && !faultScanning && !checkingVIN
+    }
+    func retryVIN() { if canIdentify { checkVIN(.preview) } }
+    private func resetControlWrites() {
+        controlOutbox.reset(); commandStartedAt = nil
+        if pendingVIN?.request.purpose == .scan { faultMessage = "Disconnected before the VIN check finished." }
+        pendingVIN = nil; vinState = .unchecked; previewPending = true; carToAdd = nil
+        if journal == nil { latest = [:]; readings = [:]; simulated = false }
+        identityStatus = "ECU software not checked"
+    }
+    private func checkVIN(_ intent: Intent, retries: Int = 1) {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard canIdentify, progress.fresh(at: now), journal == nil else {
+            if intent.purpose == .recording { message = "Could not start recording. Wait for an idle adapter." }
+            if intent.purpose == .scan { faultMessage = "Wait for an idle adapter and retry." }
+            return
+        }
+        previewPending = false; carToAdd = nil
+        let request = VINRequest(purpose: intent.purpose, nonce: UInt32.random(in: 1...UInt32.max))
+        pendingVIN = (request, intent, now + 4, retries)
+        vinState = .checking; identityStatus = "ECU software not checked"
+        message = intent.purpose == .recording ? "Verifying the VIN before recording…" : "Identifying the connected car…"
+        send(request.command.op, stream: request.nonce, sequence: request.command.sequence)
+    }
+    private func finishVIN(_ state: VINState, receipt: Data? = nil) {
+        guard let check = pendingVIN else { return }
+        pendingVIN = nil
+        vinState = state
+        if state.otherCar != nil {
+            latest = [:]; readings = [:]
+            guard canIdentify, progress.fresh(at: ProcessInfo.processInfo.systemUptime), journal == nil else {
+                vinState = .busy; message = vinState.detail
+                if check.request.purpose == .scan { faultMessage = message }
+                return
+            }
+            // A new car can be named even if it was discovered during a
+            // start or scan. Never resume that operation for this VIN.
+            message = check.request.purpose == .recording ? "Recording stopped because the vehicle changed." : vehicleDetail
+            if check.request.purpose == .scan { faultMessage = "Scan cancelled. The connected car changed." }
+            if savedCarName == nil { showAddCar() }
+            return
+        }
+        guard state.profile != nil, let receipt = receipt else {
+            latest = [:]; readings = [:]
+            message = check.request.purpose == .recording ? "Recording did not start. " + state.detail : state.detail
+            if check.request.purpose == .scan { faultMessage = state.detail }
+            return
+        }
+        guard canIdentify, progress.fresh(at: ProcessInfo.processInfo.systemUptime), journal == nil else {
+            vinState = .busy; message = vinState.detail
+            if check.request.purpose == .scan { faultMessage = message }
+            return
+        }
+        switch check.intent {
+        case .preview:
+            message = "Car identified. Wattune will verify the VIN again when you start."
+        case .record(let label, let continuing):
+            beginRecording(label: label, stressRate: nil, continuing: continuing, stream: check.request.nonce, receipt: receipt)
+        case .scan:
+            message = "VIN verified. Checking the vehicle for faults."
+            beginFaultScan(run: check.request.nonce)
+        }
+    }
+    private func receiveVIN(_ bytes: Data) {
+        guard let check = pendingVIN, let result = check.request.result(bytes) else { return }
+        guard ProcessInfo.processInfo.systemUptime < check.deadline else { finishVIN(.timeout); return }
+        // A just-stopped collector may still have one read outstanding.
+        if result == .busy, check.retries > 0 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.55) { [weak self] in
+                guard let self = self, self.pendingVIN?.request.nonce == check.request.nonce else { return }
+                guard self.ready, !self.adapterActive, self.buffered == 0 else { self.finishVIN(.busy); return }
+                self.pendingVIN = nil; self.vinState = .unchecked
+                self.checkVIN(check.intent, retries: check.retries - 1)
+            }
+        } else { finishVIN(result, receipt: bytes) }
+    }
     private func failConnection(_ detail: String) {
         if faultScanning { faultFail("Disconnected during scan; previous saved results are unchanged.") }
         faultSupported = false; faultCharacteristic = nil
@@ -302,6 +435,10 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
     }
     private func checkProgress() {
         let now = ProcessInfo.processInfo.systemUptime
+        if let check = pendingVIN, now >= check.deadline { finishVIN(.timeout) }
+        if previewPending, canIdentify, progress.fresh(at: now), UIApplication.shared.applicationState == .active {
+            checkVIN(.preview)
+        }
         if let deadline = walkAwayDeadline, now >= deadline {
             walkAwayDeadline = nil
             defer { endSaveTime() }
@@ -313,7 +450,7 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
                 return
             }
         }
-        if rolloverPending, journal == nil, ready, adapterStatusConfirmed, progress.fresh(at: now), !adapterActive, controlOutbox.pendingCount == 0, controlOutbox.inFlight == nil {
+        if rolloverPending, journal == nil, ready, adapterStatusConfirmed, progress.fresh(at: now), !adapterActive, buffered == 0, controlOutbox.pendingCount == 0, controlOutbox.inFlight == nil {
             rolloverPending = false
             start(label: recordingLabel, stressRate: recordingStressRate, continuing: true)
         }
@@ -328,6 +465,9 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
         }
         if transportReady && !progress.fresh(at: now) {
             ready = false; adapterStatusConfirmed = false
+            if !checkingVIN && (vinState.profile != nil || vinState.otherCar != nil) {
+                carToAdd = nil; vinState = .unchecked; previewPending = true
+            }
             if now - lastProbe >= 2 {
                 send(3, stream: journal?.stream ?? 0); lastProbe = now
             }
@@ -427,6 +567,13 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
         guard !faultScanning else { message = "Finish the fault scan before recording."; return }
         guard adapterVersion == 2 else { message = "Update the adapter firmware before using the expanded logger."; return }
         guard ready, adapterStatusConfirmed, progress.fresh(at: ProcessInfo.processInfo.systemUptime), journal == nil, !adapterActive else { message = "Wait for a responding, idle adapter before starting."; return }
+        guard !checkingVIN, buffered == 0, !rolloverPending else { message = "Wait for the adapter to finish."; return }
+        if stressRate == nil { checkVIN(.record(label, continuing)); return }
+        previewPending = false; vinState = .unchecked; carToAdd = nil
+        beginRecording(label: label, stressRate: stressRate, continuing: continuing,
+                       stream: UInt32.random(in: 1...UInt32.max), receipt: nil)
+    }
+    private func beginRecording(label: String, stressRate: UInt32?, continuing: Bool, stream: UInt32, receipt: Data?) {
         do {
             if !continuing { driveID = UUID().uuidString; segmentNumber = 1 }
             else { segmentNumber += 1 }
@@ -434,9 +581,8 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
             restartAfterSave = false; rollingPolicy = RollingRecordingPolicy()
             stopTrigger = "adapter_inactive"
             lastStorageSignal = 0; lastStorageWarning = false
-            let stream = UInt32.random(in: 1...UInt32.max)
             journal = try PhoneJournal(label: label, stream: stream, driveID: driveID, segment: segmentNumber,
-                                       continuous: automaticSegments, simulationRate: stressRate)
+                                       continuous: automaticSegments, simulationRate: stressRate, vinReceipt: receipt)
             UserDefaults.standard.removeObject(forKey: stopKey)
             continuity = AcquisitionContinuity(); retryCount = 0; throttled = false
             recording = true; stopping = false; samples = 0; missing = 0
@@ -452,6 +598,9 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
     }
     func stop() {
         restartAfterSave = false; rolloverPending = false
+        if pendingVIN?.request.purpose == .recording {
+            pendingVIN = nil; vinState = .unchecked; message = "Recording cancelled."
+        }
         if !stopping { stopTrigger = "manual" }
         requestStop()
     }
@@ -510,6 +659,7 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
             publishReadings()
             UserDefaults.standard.removeObject(forKey: stopKey)
             self.journal = nil; recording = false; stopping = false; refreshFiles()
+            previewPending = false
             rolloverPending = restartAfterSave && !interrupted && automaticSegments
             restartAfterSave = false
             stopTimedOut = false; progress.finished()
@@ -657,6 +807,7 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
         }
         if let error = error { message = error.localizedDescription; return }
         guard characteristic.uuid == CBUUID(string: BLEPacket.data), let bytes = characteristic.value else { return }
+        if bytes.starts(with: [0x57, 5]) { receiveVIN(bytes); return }
         do {
             let packets = try BLEPacket.notification(bytes) // Validate the whole frame before saving any part.
             if let format = bytes.dropFirst().first { receivedEnvelopes.insert(format) }
@@ -683,10 +834,19 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
             simulated = packet.demo; adapterStatusConfirmed = true; ready = transportReady && packet.version == 2
             cancelTimeout(); connectionStatus = "Bluetooth connected · adapter responding"
             adapterActive = packet.active; buffered = packet.buffered; readErrors = packet.readErrors; throttled = packet.throttled
-            identityStatus = packet.demo ? "Simulation: no vehicle identity" : ["ECU software not checked", "Checking ECU software…", "ECU software matched · VIN not verified", "ECU software mismatch · VW reads disabled", "ECU software unavailable · VW reads disabled"][Int(packet.identity)]
+            if let file = journal, packet.stream == file.stream {
+                if !packet.demo, let car = file.verifiedProfile { vinState = .matched(car) }
+                identityStatus = packet.demo ? "Simulation · No ECU check" : ["ECU software not checked", "Checking ECU software…", "ECU software matched", "ECU software mismatch · VW reads disabled", "ECU software unavailable · VW reads disabled"][Int(packet.identity)]
+            } else if journal == nil {
+                identityStatus = otherCar == nil ? "ECU software checked at recording start" : "No ECU measurement plan for this car"
+            }
         }
         guard let journal = journal else {
-            if packet.kind == 2, !rolloverPending { message = packet.active ? "Adapter has an existing stream. Recover its recording before starting another." : (packet.demo ? "Adapter ready. Simulation mode is selected." : "Adapter ready. Record all supported measurements or run a simulated throughput test.") }
+            if packet.kind == 2, packet.active, !rolloverPending {
+                if pendingVIN != nil { finishVIN(.busy) }
+                carToAdd = nil; vinState = .unchecked
+                message = "Adapter has an existing stream. Recover its recording before starting another."
+            }
             return
         }
         // Ignore a status already queued before START. The requested stream

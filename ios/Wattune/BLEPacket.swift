@@ -182,6 +182,118 @@ struct AdapterProgress {
     }
 }
 
+// A recording-capable profile requires a supported ECU plan. A name saved
+// for a newly encountered car can never enable a plan on its own.
+enum VehicleProfile: String, Sendable {
+    case gli = "jetta-gli"
+    var name: String { "Jetta GLI" }
+    var detail: String { "2019 · Manual · Unitronic baseline" }
+    var campaign: String { "unitronic-baseline-v1" }
+}
+
+// The separate A0 key makes this identifier specific to one adapter. It
+// belongs in local preferences only, never in a recording or Drive report.
+struct CarIdentity: Identifiable, Equatable, Sendable {
+    let id: String
+    init?(token: Data) {
+        guard token.count == 12, token.contains(where: { $0 != 0 }) else { return nil }
+        id = token.hex
+    }
+}
+
+struct SavedCars {
+    private static let key = "Wattune.localCarNames.v1"
+    private let defaults: UserDefaults
+    private(set) var names: [String: String]
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        names = defaults.dictionary(forKey: Self.key) as? [String: String] ?? [:]
+    }
+    func name(for car: CarIdentity) -> String? { names[car.id] }
+    func nameError(_ text: String) -> String? {
+        let name = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if name.isEmpty { return "Enter a car name." }
+        if name.count > 50 { return "Use up to 50 characters." }
+        if name.localizedCaseInsensitiveCompare(VehicleProfile.gli.name) == .orderedSame ||
+            names.values.contains(where: { $0.localizedCaseInsensitiveCompare(name) == .orderedSame }) {
+            return "That name is already in use. Pick a different name."
+        }
+        return nil
+    }
+    @discardableResult mutating func add(_ car: CarIdentity, name: String) -> Bool {
+        guard names[car.id] == nil, nameError(name) == nil else { return false }
+        names[car.id] = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        defaults.set(names, forKey: Self.key)
+        return true
+    }
+    mutating func forget(_ car: CarIdentity) {
+        names.removeValue(forKey: car.id)
+        defaults.set(names, forKey: Self.key)
+    }
+}
+
+enum VINState: Equatable {
+    case other(CarIdentity)
+    var otherCar: CarIdentity? {
+        if case .other(let car) = self { return car }
+        return nil
+    }
+    case unchecked, checking, matched(VehicleProfile), unknown, invalid, unavailable, busy, unconfigured, timeout
+    var profile: VehicleProfile? {
+        if case .matched(let car) = self { return car }
+        return nil
+    }
+    var detail: String {
+        switch self {
+        case .unchecked: return "Connect the A0 with the ignition on to identify your car."
+        case .checking: return "Reading VIN from the engine computer…"
+        case .matched(let car): return "VIN verified · " + car.detail
+        case .other: return "New VIN detected. Save a profile to recognize this car next time."
+        case .unknown: return "Update the A0 firmware to save this unfamiliar car."
+        case .invalid: return "Incomplete or invalid VIN. Check the connection and retry."
+        case .unavailable: return "No VIN response. Check the ignition and the A0 connection."
+        case .busy: return "The adapter is busy. Finish other diagnostics and retry."
+        case .unconfigured: return "This adapter has no enrolled car. Install the configured A0 firmware."
+        case .timeout: return "VIN check timed out. Retry or update the A0 firmware."
+        }
+    }
+}
+
+struct VINRequest {
+    enum Purpose: UInt8 { case preview = 0, recording = 1, scan = 2 }
+    let purpose: Purpose
+    let nonce: UInt32
+    var command: ControlCommand { ControlCommand(op: 10, stream: nonce, sequence: UInt32(purpose.rawValue)) }
+    func result(_ data: Data) -> VINState? {
+        let b = Array(data)
+        guard (b.count == 8 || b.count == 20), b[0] == 0x57, b[1] == 5, b[2] == purpose.rawValue,
+              nonce != 0, Array(b[4..<8]) == Array(command.bytes[2..<6]) else { return nil }
+        if b.count == 20 {
+            guard b[3] == 2, let car = CarIdentity(token: Data(b[8...])) else { return .invalid }
+            return .other(car)
+        }
+        switch b[3] {
+        case 1: return .matched(.gli)
+        case 2: return .unknown
+        case 3: return .invalid
+        case 4: return .unavailable
+        case 5: return .busy
+        case 6: return .unconfigured
+        default: return .invalid
+        }
+    }
+    static func verifiedProfile(header: [String: Any], stream: UInt32, simulated: Bool) -> VehicleProfile? {
+        guard !simulated, stream != 0, (header["stream_id"] as? UInt32) == stream,
+              (header["simulation_rate"] as? Int) == 0,
+              let text = header["vin_check"] as? String, text.utf8.count == 16,
+              let receipt = Data(hex: text, byteCount: 8),
+              let car = VINRequest(purpose: .recording, nonce: stream).result(receipt)?.profile,
+              header["vehicle_profile"] as? String == car.rawValue else { return nil }
+        return car
+    }
+}
+
 struct ControlCommand: Equatable {
     let op: UInt8
     let stream: UInt32
@@ -223,7 +335,7 @@ struct ControlOutbox {
     }
     mutating func next() -> ControlCommand? {
         guard inFlight == nil else { return nil }
-        if let command = commands.first, command.op == 1 || command.op == 6,
+        if let command = commands.first, command.op == 1 || command.op == 6 || command.op == 10,
            let ack = acknowledgement, ack.stream != command.stream {
             // The previous stream's final ACK must clear its adapter buffer
             // before a new START can succeed.
@@ -412,8 +524,8 @@ extension Data {
         for byte in self { result.append(digits[Int(byte >> 4)]); result.append(digits[Int(byte & 15)]) }
         return String(decoding: result, as: UTF8.self)
     }
-    init?(hex: String) {
-        guard hex.count == 40 else { return nil }
+    init?(hex: String, byteCount: Int = 20) {
+        guard hex.utf8.count == byteCount * 2, hex.allSatisfy({ $0.isASCII && $0.isHexDigit }) else { return nil }
         var bytes = [UInt8](); var index = hex.startIndex
         while index != hex.endIndex {
             let end = hex.index(index, offsetBy: 2)

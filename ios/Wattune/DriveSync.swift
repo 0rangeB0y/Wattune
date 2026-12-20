@@ -499,7 +499,7 @@ struct CoveragePanel: View {
             if let report = drive.coverage {
                 Section {
                     VStack(alignment:.leading,spacing:8) {
-                        Text("Jetta GLI · Unitronic baseline").font(.headline)
+                        Text("Saved baseline · Jetta GLI").font(.headline)
                         Text("Analyzed \(analysisDate(report.generated_utc))").font(.caption).foregroundStyle(.secondary)
                         Text(nextStep(report)).font(.callout)
                     }.padding(.vertical,4)

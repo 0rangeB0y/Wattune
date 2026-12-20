@@ -26,6 +26,7 @@ struct RecordingSummary: Identifiable, Sendable {
     var continuity: AcquisitionContinuity? = nil
     var lostPackets: UInt32? = nil
     var stopTrigger: String? = nil
+    var verifiedProfile: VehicleProfile? = nil
 }
 
 struct RecordingGroup: Identifiable, Sendable {
@@ -119,11 +120,13 @@ enum RecordingCatalog {
             return value >= 1 && value <= 1_000_000 && value.rounded() == value ? Int(value) : nil
         }
         var source: RecordingSource = .unknown
+        var verifiedProfile: VehicleProfile?
         let rest = prefix[prefix.index(after: firstNewline)...]
         if let packetEnd = rest.firstIndex(of: 10), let packetRow = row(Data(rest[..<packetEnd])),
            packetRow["type"] as? String == "packet", let hex = packetRow["packet_hex"] as? String,
            let bytes = Data(hex: hex), let packet = try? BLEPacket(bytes) {
             source = packet.demo ? .simulation : .car
+            verifiedProfile = VINRequest.verifiedProfile(header: header, stream: packet.stream, simulated: packet.demo)
         }
         let offset = size > UInt64(readLimit) ? size - UInt64(readLimit) : 0
         try handle.seek(toOffset: offset)
@@ -150,6 +153,6 @@ enum RecordingCatalog {
         return RecordingSummary(url: url, label: name.isEmpty ? fallback.label : String(name.prefix(80)),
             date: date(header["created_utc"]) ?? fallback.date, sizeBytes: Int64(clamping: size),
             driveID: driveID, segmentIndex: index, source: source, ending: ending,
-            continuity: continuity, lostPackets: lostPackets, stopTrigger: stopTrigger)
+            continuity: continuity, lostPackets: lostPackets, stopTrigger: stopTrigger, verifiedProfile: verifiedProfile)
     }
 }

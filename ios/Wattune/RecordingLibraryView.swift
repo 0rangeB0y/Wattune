@@ -144,6 +144,9 @@ struct RecordingDetailView: View {
             }
             Section("Saved file") {
                 LabeledContent("Source", value: recording.source.rawValue)
+                if recording.source == .car {
+                    LabeledContent("Vehicle", value: recording.verifiedProfile.map { $0.name + " · VIN verified" } ?? "VIN unverified")
+                }
                 if let index = recording.segmentIndex { LabeledContent("Segment", value: String(index)) }
                 LabeledContent("Size", value: fileSize(recording.sizeBytes))
                 if let loss = recording.lostPackets { LabeledContent("Lost packets", value: String(loss)) }

@@ -12,6 +12,10 @@ struct DashboardView: View {
         if logger.stopping { return "Saving your recording" }
         if logger.rolloverPending { return "Starting next segment" }
         if logger.recording { return logger.ready ? "Recording" : "Recording · connection interrupted" }
+        if logger.checkingVIN { return "Checking VIN" }
+        if logger.faultScanning { return "Scanning for faults" }
+        if logger.otherCar != nil { return logger.savedCarName == nil ? "New car detected" : "Profile selected" }
+        if logger.ready && logger.profile == nil { return "Vehicle identification required" }
         return logger.ready ? "Ready to record" : "Connect your adapter"
     }
     var body: some View {
@@ -19,8 +23,8 @@ struct DashboardView: View {
             VStack(alignment: .leading, spacing: 20) {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("YOUR CAR").font(.caption.weight(.semibold)).tracking(2).foregroundStyle(.secondary)
-                    Text("Jetta GLI").font(.largeTitle.weight(.bold))
-                    Text("2019 · Manual · Unitronic baseline").font(.subheadline).foregroundStyle(.secondary)
+                    Text(logger.vehicleName).font(.largeTitle.weight(.bold))
+                    Text(logger.vehicleDetail).font(.subheadline).foregroundStyle(.secondary)
                 }.padding(.top, 4)
                 VStack(alignment: .leading, spacing: 14) {
                     HStack {
@@ -32,7 +36,9 @@ struct DashboardView: View {
                     if logger.simulated && (logger.recording || !logger.readings.isEmpty) {
                         Label("SIMULATION · values are not from the car", systemImage: "testtube.2").font(.caption.weight(.semibold)).foregroundStyle(.orange)
                     }
-                    Text(logger.message).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    if logger.message != logger.vehicleDetail && !logger.checkingVIN {
+                        Text(logger.message).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
                     recordingControls
                     if logger.recording || logger.rolloverPending {
                         HStack { Text("Segment \(logger.segmentNumber)"); Spacer(); Text("\(logger.samples.formatted()) readings") }.font(.caption).foregroundStyle(.secondary)
@@ -82,7 +88,7 @@ struct DashboardView: View {
                 Form {
                     Section("New recording") {
                         TextField("Optional drive name", text: $driveName).textInputAutocapitalization(.sentences)
-                        Text("Jetta GLI · Unitronic baseline").foregroundStyle(.secondary)
+                        Text(logger.vehicleName + " · " + logger.vehicleDetail).foregroundStyle(.secondary)
                     }
                     Section {
                         Label(logger.automaticSegments ? "Continuous recording is on" : "Single recording", systemImage: "repeat")
@@ -90,8 +96,8 @@ struct DashboardView: View {
                     }
                     Button("Start recording") {
                         let label = driveName.trimmingCharacters(in: .whitespacesAndNewlines)
-                        logger.start(label: label.isEmpty ? "GLI drive" : label); showStart = false
-                    }.disabled(!logger.ready || logger.recording || logger.rolloverPending)
+                        logger.start(label: label.isEmpty ? logger.vehicleName + " drive" : label); showStart = false
+                    }.disabled(!logger.canIdentify || logger.profile == nil)
                 }.navigationTitle("New recording").navigationBarTitleDisplayMode(.inline)
                     .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { showStart = false } } }
             }.presentationDetents([.medium, .large])
@@ -112,8 +118,16 @@ struct DashboardView: View {
             } else {
                 Menu("Recovery options") { Button("Save available data…") { showRecovery = true } }.font(.caption)
             }
+        } else if logger.ready && logger.profile == nil {
+            if logger.checkingVIN { ProgressView("Verifying VIN…") }
+            else if logger.otherCar != nil {
+                if logger.canAddCar {
+                    Button("Add this car") { logger.showAddCar() }.buttonStyle(.borderedProminent)
+                }
+                Button("Check VIN again") { logger.retryVIN() }.disabled(!logger.canIdentify)
+            } else { Button("Retry VIN check") { logger.retryVIN() }.buttonStyle(.borderedProminent).disabled(!logger.canIdentify) }
         } else if logger.ready {
-            Button { showStart = true } label: { Label("Start recording", systemImage: "record.circle").frame(maxWidth: .infinity) }.buttonStyle(.borderedProminent).controlSize(.large)
+            Button { showStart = true } label: { Label("Start recording", systemImage: "record.circle").frame(maxWidth: .infinity) }.buttonStyle(.borderedProminent).controlSize(.large).disabled(!logger.canIdentify)
         } else {
             NavigationLink { AdapterView(logger: logger) } label: { Label("Connect adapter", systemImage: "antenna.radiowaves.left.and.right").frame(maxWidth: .infinity) }.buttonStyle(.borderedProminent).controlSize(.large)
         }

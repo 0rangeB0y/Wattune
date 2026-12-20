@@ -27,7 +27,14 @@ struct LoggerView: View {
             NavigationStack { RecordingLibraryView(logger: logger) }
                 .tabItem { Label("Recordings", systemImage: "tray.full") }.tag(1)
             NavigationStack {
-                List { CoveragePanel(logger: logger) }.navigationTitle("Coverage")
+                List {
+                    if logger.otherCar != nil {
+                        Section(logger.vehicleName) {
+                            Text("Coverage tracking isn’t configured for this car yet.")
+                            Text("Your Jetta GLI baseline is saved separately.").font(.caption).foregroundStyle(.secondary)
+                        }
+                    } else { CoveragePanel(logger: logger) }
+                }.navigationTitle("Coverage")
                     .toolbar { Button { DriveSync.shared.checkCoverage() } label: { Image(systemName: "arrow.clockwise") }.accessibilityLabel("Check for coverage updates") }
             }.tabItem { Label("Coverage", systemImage: "chart.bar.xaxis") }.tag(2)
             NavigationStack { FaultsView(logger: logger) }
@@ -35,6 +42,10 @@ struct LoggerView: View {
             NavigationStack { SettingsView(logger: logger) }
                 .tabItem { Label("Settings", systemImage: "gearshape") }.tag(3)
         }.tint(.teal)
+        .sheet(item: $logger.carToAdd) { car in
+            AddCarView(logger: logger, car: car)
+                .presentationDetents([.medium, .large])
+        }
         .safeAreaInset(edge: .top, spacing: 0) {
             if tab != 0 && (logger.recording || logger.rolloverPending) {
                 HStack(spacing: 12) {
@@ -52,13 +63,69 @@ struct LoggerView: View {
 }
 
 @MainActor
+private struct AddCarView: View {
+    @ObservedObject var logger: PhoneLogger
+    let car: CarIdentity
+    @State private var name = ""
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Label("New car detected", systemImage: "car.fill").font(.headline)
+                    Text("Wattune doesn’t recognize this VIN. Save a profile to select this car automatically the next time you connect this A0.")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
+                Section {
+                    TextField("For example, 2021 Golf GTI", text: $name)
+                        .textInputAutocapitalization(.words).autocorrectionDisabled()
+                    if !name.isEmpty, let problem = logger.savedCars.nameError(name) {
+                        Text(problem).font(.caption).foregroundStyle(.orange)
+                    }
+                } header: {
+                    Text("Car name")
+                } footer: {
+                    Text("Saved on this iPhone. Recording and fault scans will stay off until this model has a compatible measurement plan.")
+                }
+                Button("Add car") { logger.addCar(car, name: name) }
+                    .disabled(!logger.canAddCar || logger.otherCar != car || logger.savedCars.nameError(name) != nil)
+            }
+            .navigationTitle("Add this car?").navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Not now") { logger.carToAdd = nil }
+                }
+            }
+        }
+    }
+}
+
+@MainActor
 struct SettingsView: View {
     @ObservedObject var logger: PhoneLogger
+    @State private var removing: CarIdentity?
     var body: some View {
         Form {
             Section("Car") {
-                LabeledContent("Profile", value: "Jetta GLI")
-                Text("2019 · Manual · Unitronic baseline").font(.caption).foregroundStyle(.secondary)
+                LabeledContent("Profile", value: logger.vehicleName)
+                Text(logger.vehicleDetail).font(.caption).foregroundStyle(.secondary)
+                if logger.canAddCar {
+                    Button("Add this car") { logger.showAddCar() }
+                } else if let car = logger.otherCar, logger.savedCarName != nil {
+                    Button("Forget this car", role: .destructive) { removing = car }
+                        .confirmationDialog("Remove this profile from this iPhone?",
+                            isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
+                            titleVisibility: .visible, presenting: removing) { selected in
+                                Button("Forget car", role: .destructive) { logger.forgetCar(selected) }
+                                Button("Cancel", role: .cancel) { }
+                            }
+                }
+                if !logger.savedCars.names.isEmpty {
+                    DisclosureGroup("Saved profiles") {
+                        Text(VehicleProfile.gli.name)
+                        ForEach(logger.savedCars.names.values.sorted(), id: \.self) { name in Text(name) }
+                    }
+                }
                 NavigationLink { AdapterView(logger: logger) } label: { Label("Adapter connection", systemImage: "antenna.radiowaves.left.and.right") }
             }
             Section("Recording") {
@@ -90,6 +157,10 @@ struct AdapterView: View {
         List {
             Section("Connection") {
                 Label(logger.connectionStatus, systemImage: "antenna.radiowaves.left.and.right")
+                LabeledContent("Vehicle", value: logger.vehicleName)
+                Text(logger.vehicleDetail).font(.caption).foregroundStyle(.secondary)
+                if logger.canAddCar { Button("Add this car") { logger.showAddCar() } }
+                Button("Check VIN again") { logger.retryVIN() }.disabled(!logger.canIdentify)
                 Text(logger.identityStatus).font(.callout).foregroundStyle(.secondary)
                 Button(logger.recording || logger.rolloverPending ? "Reconnect adapter" : "Find adapter") { logger.scan() }
                     .disabled((logger.recording || logger.rolloverPending) && logger.ready)
@@ -160,7 +231,7 @@ struct SimulationView: View {
                     Text("200").tag(UInt32(200)); Text("400").tag(UInt32(400))
                 }.pickerStyle(.segmented)
                 Button("Start simulation") { logger.start(label: "SIMULATION throughput", stressRate: rate) }
-                    .disabled(!logger.ready || logger.recording || logger.rolloverPending)
+                    .disabled(!logger.canIdentify)
                 Text("The recording controls on Dashboard also stop simulations. You can lock the screen to test background collection.").font(.caption).foregroundStyle(.secondary)
             }
             Section("Status") { Text(logger.message).font(.callout) }

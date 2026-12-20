@@ -7,13 +7,18 @@ struct FaultsView: View {
             Section {
                 Label("Read-only vehicle scan", systemImage: "checkmark.shield")
                 Text("Checks supported engine, safety, body and assistance modules automatically. Park with ignition on and engine off. No codes are cleared.").font(.subheadline).foregroundStyle(.secondary)
+                Text(logger.vehicleDetail).font(.caption).foregroundStyle(.secondary)
+                if logger.ready && logger.profile == nil {
+                    if logger.canAddCar { Button("Add this car") { logger.showAddCar() } }
+                    Button("Check VIN again") { logger.retryVIN() }.disabled(!logger.canIdentify)
+                }
                 Button(logger.faultScanning ? "Scanning…" : "Scan vehicle") { logger.startFaultScan() }
-                    .disabled(!logger.ready || !logger.faultSupported || logger.recording || logger.stopping || logger.rolloverPending || logger.faultScanning)
+                    .disabled(!logger.canIdentify || !logger.faultSupported || logger.profile == nil)
                 if logger.faultScanning { ProgressView(value: logger.faultProgress) }
-                Text(logger.faultMessage).font(.footnote).foregroundStyle(.secondary)
+                if logger.otherCar == nil { Text(logger.faultMessage).font(.footnote).foregroundStyle(.secondary) }
                 if logger.ready && !logger.faultSupported { Text("This adapter needs the fault-scanning firmware update.").foregroundStyle(.orange) }
             }
-            if let report = logger.faultReport {
+            if logger.otherCar == nil, let report = logger.faultReport {
                 Section("Latest saved scan") {
                     Text("\(report.readModules) of \(report.modules.count) candidate modules read")
                     Text("\(report.activeCount) records with test-failed status · \(report.codes.count) fault-related records")
