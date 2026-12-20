@@ -23,9 +23,96 @@ struct RollingRecordingPolicy {
     }
 }
 
+// A stopped car can keep sending zero RPM over VW diagnostics for several
+// seconds after standard OBD stops. Require both that transition and subsequent
+// ECU silence while BLE status continues. All times use the adapter clock.
+struct ParkedShutdown {
+    private var stoppedSince: UInt32?
+    private var lastSpeed: UInt32?
+    private var running: UInt32?
+    private var zeroSince: UInt32?
+    private var lastZero: UInt32?
+
+    private mutating func cancelZero() {
+        zeroSince = nil
+        lastZero = nil
+    }
+
+    mutating func observe(id: UInt8, value: Double, tick: UInt32) {
+        switch id {
+        case 2:
+            if value != 0 {
+                stoppedSince = nil
+                cancelZero()
+            } else if stoppedSince == nil || lastSpeed.map({ tick &- $0 > 1000 }) == true {
+                stoppedSince = tick
+            }
+            lastSpeed = tick
+        case 1, 23:
+            if value > 0 {
+                cancelZero()
+                if value >= 500 { running = tick }
+            } else if id == 23 && value == 0 {
+                if let last = lastZero, tick &- last > 1000 { cancelZero() }
+                if zeroSince == nil {
+                    guard let since = stoppedSince, let speed = lastSpeed,
+                          speed &- since >= 1000, tick &- speed <= 2000,
+                          let run = running, tick &- run <= 2500 else { return }
+                    zeroSince = tick
+                }
+                lastZero = tick
+            }
+        default: break
+        }
+    }
+
+    // Only request a normal stop. An inactive, sequence-matched status is
+    // still required before the journal can be saved as complete.
+    func shouldStop(at tick: UInt32, lastSample: UInt32, caughtUp: Bool) -> Bool {
+        guard caughtUp, let start = zeroSince, let end = lastZero,
+              end >= start, end - start >= 3000,
+              lastSample >= end, lastSample - end <= 1500,
+              tick >= lastSample else { return false }
+        return (8000...45000).contains(tick - lastSample)
+    }
+}
+
+struct ChannelGaps: Codable, Sendable {
+    private var last: UInt32?
+    private(set) var overOneSecond = 0
+    private(set) var longestMs: UInt32 = 0
+    mutating func observe(_ tick: UInt32) {
+        if let previous = last {
+            guard tick >= previous else { return }
+            let gap = tick - previous
+            longestMs = max(longestMs, gap)
+            if gap > 1000 { overOneSecond += 1 }
+        }
+        last = tick
+    }
+    var summary: String {
+        guard longestMs > 0 else { return "Insufficient data" }
+        return String(format: "%d over 1 s · max %.2f s", overOneSecond, Double(longestMs) / 1000)
+    }
+}
+
 // Only newly accepted readings advance this clock. BLE retransmission and
 // delayed delivery do not create acquisition gaps. No speed data means unknown.
 struct AcquisitionContinuity: Codable, Sendable {
+    private(set) var rpm: ChannelGaps?
+    private(set) var boost: ChannelGaps?
+    private(set) var lambda: ChannelGaps?
+    private(set) var rail: ChannelGaps?
+    mutating func observe(id: UInt8, tick: UInt32) {
+        switch id {
+        case 2: speed(at: tick)
+        case 1: if rpm == nil { rpm = ChannelGaps() }; rpm?.observe(tick)
+        case 31: if boost == nil { boost = ChannelGaps() }; boost?.observe(tick)
+        case 39: if lambda == nil { lambda = ChannelGaps() }; lambda?.observe(tick)
+        case 41: if rail == nil { rail = ChannelGaps() }; rail?.observe(tick)
+        default: break
+        }
+    }
     private(set) var lastSpeed: UInt32?
     private(set) var speedGaps = 0
     private(set) var longestSpeedMs: UInt32 = 0

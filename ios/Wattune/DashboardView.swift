@@ -86,7 +86,7 @@ struct DashboardView: View {
                     }
                     Section {
                         Label(logger.automaticSegments ? "Continuous recording is on" : "Single recording", systemImage: "repeat")
-                        Text("Start while parked. Locking the screen is fine. During a Bluetooth backlog the updated adapter prioritizes speed and RPM. Stop and save before switching off the ignition.").font(.callout)
+                        Text("Start while parked. You can lock the screen. For a confirmed save, tap Stop & save before switching off the ignition. If the ECU goes quiet after a parked shutdown, Wattune also tries to save automatically.").font(.callout)
                     }
                     Button("Start recording") {
                         let label = driveName.trimmingCharacters(in: .whitespacesAndNewlines)

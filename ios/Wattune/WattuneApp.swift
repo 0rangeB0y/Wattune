@@ -76,6 +76,7 @@ struct SettingsView: View {
             }
             Section {
                 LabeledContent("Version", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—")
+                LabeledContent("Build", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "—")
                 Text("Vehicle measurements are read-only. Unverified channels keep their labels; successful logging does not validate a tune.").font(.caption).foregroundStyle(.secondary)
             }
         }.navigationTitle("Settings")
@@ -121,6 +122,10 @@ struct DiagnosticsView: View {
                 LabeledContent("Readings recorded", value: logger.samples.formatted())
                 LabeledContent("Lost packets", value: String(logger.missing))
                 LabeledContent("Speed gaps", value: logger.continuity.summary)
+                if let gaps = logger.continuity.rpm { LabeledContent("RPM gaps", value: gaps.summary) }
+                if let gaps = logger.continuity.boost { LabeledContent("Boost gaps", value: gaps.summary) }
+                if let gaps = logger.continuity.lambda { LabeledContent("Lambda gaps", value: gaps.summary) }
+                if let gaps = logger.continuity.rail { LabeledContent("Rail pressure gaps", value: gaps.summary) }
                 if logger.continuity.reduced { Label("Adapter reported reduced sampling", systemImage: "clock").foregroundStyle(.orange) }
                 Text("Packet counts only cover readings the adapter produced. Speed gaps use its measurement clock, even when every packet arrived.").font(.caption).foregroundStyle(.secondary)
                 LabeledContent("File size", value: String(format: "%.1f / 64 MB", logger.storageMB))

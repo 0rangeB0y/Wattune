@@ -9,6 +9,7 @@ final class PhoneJournal {
     let stream: UInt32
     let identity: RecordingIdentity
     private(set) var continuity = AcquisitionContinuity()
+    private(set) var shutdown = ParkedShutdown()
     private var handle: FileHandle?
     private var seen = [UInt32: Data]()
     private var seenOrder = [UInt32](repeating: 0, count: 4096)
@@ -52,6 +53,7 @@ final class PhoneJournal {
                     "label": String((label.isEmpty ? "Phone drive" : label).prefix(80)), "stream_id": stream,
                     "drive_id": driveID, "segment_index": segment, "campaign": "unitronic-baseline-v1",
                     "app_version": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown",
+                    "app_build": Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "unknown",
                     "continuous": continuous, "simulation_rate": simulationRate ?? 0,
                     "ble_transport": "ordered-v4-bounded-controls"]
         identity = RecordingIdentity(header: header)
@@ -137,7 +139,12 @@ final class PhoneJournal {
             continuity.status(throttled: packet.throttled)
         }
         else {
-            if packet.definition?.id == 2 { continuity.speed(at: packet.tick) }
+            if let id = packet.definition?.id {
+                continuity.observe(id: id, tick: packet.tick)
+                if id == 1 || id == 2 || id == 23 {
+                    shutdown.observe(id: id, value: packet.value, tick: packet.tick)
+                }
+            }
             missing += packet.sequence - lastSequence - 1
             lastSequence = packet.sequence; lastTick = packet.tick
             let slot = count % seenOrder.count

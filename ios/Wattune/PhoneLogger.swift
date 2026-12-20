@@ -139,6 +139,7 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
     @Published var segmentNumber = 1
     @Published var rolloverPending = false
     private var rollingPolicy = RollingRecordingPolicy()
+    private var stopTrigger = "adapter_inactive"
     private var driveID = UUID().uuidString
     private var recordingLabel = "Phone drive"
     private var recordingStressRate: UInt32?
@@ -257,6 +258,7 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
                 if let intent = UserDefaults.standard.dictionary(forKey: stopKey),
                    (intent["stream"] as? NSNumber)?.uint32Value == saved.stream {
                     stopping = true
+                    stopTrigger = intent["trigger"] as? String ?? "restored_stop"
                     // A restored stop may drain the old file. Never start
                     // fresh ECU requests on the strength of a stale intent.
                     restartAfterSave = false
@@ -394,6 +396,7 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
             else { segmentNumber += 1 }
             recordingLabel = label; recordingStressRate = stressRate
             restartAfterSave = false; rollingPolicy = RollingRecordingPolicy()
+            stopTrigger = "adapter_inactive"
             lastStorageSignal = 0; lastStorageWarning = false
             let stream = UInt32.random(in: 1...UInt32.max)
             journal = try PhoneJournal(label: label, stream: stream, driveID: driveID, segment: segmentNumber,
@@ -413,12 +416,13 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
     }
     func stop() {
         restartAfterSave = false; rolloverPending = false
+        if !stopping { stopTrigger = "manual" }
         requestStop()
     }
     private func requestStop() {
         guard let journal = journal else { return }
         stopping = true
-        UserDefaults.standard.set(["stream": NSNumber(value: journal.stream)], forKey: stopKey)
+        UserDefaults.standard.set(["stream": NSNumber(value: journal.stream), "trigger": stopTrigger], forKey: stopKey)
         stopTimedOut = false; progress.stopAt = ProcessInfo.processInfo.systemUptime
         if transportReady {
             send(2, stream: journal.stream)
@@ -429,6 +433,7 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
     }
     func saveInterrupted() {
         restartAfterSave = false; rolloverPending = false
+        stopTrigger = "manual_recovery"
         if transportReady, let journal = journal { send(2, stream: journal.stream) }
         finish(interrupted: true)
     }
@@ -442,6 +447,13 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
             }
             try flushACK()
             _ = try journal.finish(interrupted: interrupted, transport: [
+                "stop_trigger": stopTrigger,
+                "last_sequence": journal.lastSequence,
+                "last_adapter_sequence": journal.lastStatus?.sequence ?? 0,
+                "last_adapter_buffer": journal.lastStatus?.buffered ?? -1,
+                "last_adapter_active": journal.lastStatus?.active ?? false,
+                "last_sample_ms": journal.lastTick,
+                "last_status_ms": journal.lastStatus?.tick ?? 0,
                 "notification_count": notificationCount, "maximum_samples_per_notification": maximumFrameSamples,
                 "notification_versions": receivedEnvelopes.sorted(),
                 "maximum_command_response_ms": maximumCommandMs, "maximum_save_ms": maximumSaveMs,
@@ -640,6 +652,14 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
         if journal.lastStatus == nil && packet.stream != journal.stream { return }
         let added = try journal.accept(packet)
         if packet.tick >= adapterClockTick { adapterClockTick = packet.tick; adapterClockReceived = Date() }
+        if packet.kind == 2, packet.active, !packet.demo, packet.identity == 2,
+           ready, !stopping, !packet.throttled, journal.missing == 0,
+           journal.shutdown.shouldStop(at: packet.tick, lastSample: journal.lastTick,
+               caughtUp: packet.buffered == 0 && packet.sequence == journal.lastSequence) {
+            stopTrigger = "parked_ecu_silent"
+            restartAfterSave = false
+            requestStop()
+        }
         if packet.kind == 1 {
             pendingACK = max(pendingACK, packet.sequence); pendingPackets += 1
             if added, let definition = packet.definition {
@@ -679,6 +699,7 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
         if journal.bytesWritten >= RollingRecordingPolicy.stopAt ||
             (automaticSegments && caughtUp && rollingPolicy.shouldRoll(bytes: journal.bytesWritten, tick: adapterClockTick)) {
             restartAfterSave = automaticSegments && adapterActive
+            stopTrigger = journal.bytesWritten >= RollingRecordingPolicy.stopAt ? "file_limit" : "stationary_rollover"
             requestStop()
         }
     }
