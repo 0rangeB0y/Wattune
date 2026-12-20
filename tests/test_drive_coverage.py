@@ -30,6 +30,23 @@ def metrics(*segments):
 
 
 class DrivingTests(unittest.TestCase):
+    def test_cranking_between_zero_and_three_running_samples(self):
+        def starts(rpms, temp=5, move=None, gap=None):
+            p=profile(len(rpms)-1, rpm=lambda t:rpms[int(t)],
+                      speed=lambda t:1 if t==move else 0, temp=lambda t:temp)
+            if gap is not None:
+                p['events']=[e for e in p['events'] if e['elapsed_mono_s']!=gap]
+            m=metrics(analyze(p))
+            return m['cold_starts']['value'], m['hot_starts']['value']
+        ny=[0,0,193,1999.75,1400,1200,950,850]
+        self.assertEqual(starts(ny),(1,0))
+        self.assertEqual(starts([0,193,225,900,850,800],85),(0,1))
+        self.assertEqual(starts(ny+ny),(2,0))
+        for rpms in (ny[2:],ny[:5],[0,110,150,185,900,800,800],[0,180,0,0,190]):
+            self.assertEqual(starts(rpms),(0,0))
+        for option in (dict(move=2),dict(move=4),dict(gap=2),dict(temp=56)):
+            self.assertEqual(starts(ny,**option),(0,0))
+
     def test_start_is_observed_not_assumed(self):
         p=profile(speed=lambda t:0,rpm=lambda t:0 if t<2 else 850,temp=lambda t:20 if t<10 else 85)
         m=metrics(analyze(p))

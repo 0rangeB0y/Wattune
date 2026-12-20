@@ -66,14 +66,20 @@ struct ParkedShutdown {
         }
     }
 
-    // Only request a normal stop. An inactive, sequence-matched status is
-    // still required before the journal can be saved as complete.
+    // This shorter window is only enough to preserve a file as interrupted.
+    func parkedAtDisconnect(lastSample: UInt32) -> Bool {
+        guard let start = zeroSince, let end = lastZero,
+              end >= start, end - start >= 500,
+              lastSample >= end, lastSample - end <= 1500 else { return false }
+        return true
+    }
+
     func shouldStop(at tick: UInt32, lastSample: UInt32, caughtUp: Bool) -> Bool {
         guard caughtUp, let start = zeroSince, let end = lastZero,
               end >= start, end - start >= 3000,
               lastSample >= end, lastSample - end <= 1500,
               tick >= lastSample else { return false }
-        return (8000...45000).contains(tick - lastSample)
+        return (3000...45000).contains(tick - lastSample)
     }
 }
 

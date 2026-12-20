@@ -25,6 +25,7 @@ struct RecordingSummary: Identifiable, Sendable {
     let ending: RecordingEnding
     var continuity: AcquisitionContinuity? = nil
     var lostPackets: UInt32? = nil
+    var stopTrigger: String? = nil
 }
 
 struct RecordingGroup: Identifiable, Sendable {
@@ -130,6 +131,7 @@ enum RecordingCatalog {
         var ending: RecordingEnding = .unknown
         var continuity: AcquisitionContinuity?
         var lostPackets: UInt32?
+        var stopTrigger: String?
         // An incomplete final line remains unknown, even if its JSON parses.
         if tail.last == 10 {
             let lines = tail.split(separator: 10, omittingEmptySubsequences: false)
@@ -140,6 +142,7 @@ enum RecordingCatalog {
                     continuity = try? JSONDecoder().decode(AcquisitionContinuity.self, from: data)
                 }
                 lostPackets = (footer["sequence_gaps"] as? NSNumber)?.uint32Value
+                stopTrigger = (footer["transport"] as? [String: Any])?["stop_trigger"] as? String
                 if footer["reason"] as? String == "stopped" { ending = .stopped }
                 if footer["reason"] as? String == "interrupted" { ending = .interrupted }
             }
@@ -147,6 +150,6 @@ enum RecordingCatalog {
         return RecordingSummary(url: url, label: name.isEmpty ? fallback.label : String(name.prefix(80)),
             date: date(header["created_utc"]) ?? fallback.date, sizeBytes: Int64(clamping: size),
             driveID: driveID, segmentIndex: index, source: source, ending: ending,
-            continuity: continuity, lostPackets: lostPackets)
+            continuity: continuity, lostPackets: lostPackets, stopTrigger: stopTrigger)
     }
 }

@@ -1,6 +1,7 @@
 import Foundation
 import CoreBluetooth
 import Combine
+import UIKit
 
 struct LiveMeasurement {
     let value: Double
@@ -140,6 +141,8 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
     @Published var rolloverPending = false
     private var rollingPolicy = RollingRecordingPolicy()
     private var stopTrigger = "adapter_inactive"
+    private var walkAwayDeadline: TimeInterval?
+    private var saveTime: UIBackgroundTaskIdentifier = .invalid
     private var driveID = UUID().uuidString
     private var recordingLabel = "Phone drive"
     private var recordingStressRate: UInt32?
@@ -264,6 +267,7 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
                     restartAfterSave = false
                 }
                 message = "Recovered the local recording. Reconnecting to the adapter…"
+                armWalkAwaySave()
             }
         } catch { message = error.localizedDescription }
         refreshFiles()
@@ -275,8 +279,40 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
         central = CBCentralManager(delegate: self, queue: nil,
             options: [CBCentralManagerOptionRestoreIdentifierKey: "Wattune.BLE.central.v1"])
     }
+    private func endSaveTime() {
+        guard saveTime != .invalid else { return }
+        let task = saveTime
+        saveTime = .invalid
+        UIApplication.shared.endBackgroundTask(task)
+    }
+    private func cancelWalkAwaySave() {
+        walkAwayDeadline = nil
+        endSaveTime()
+    }
+    private func armWalkAwaySave() {
+        guard walkAwayDeadline == nil, let file = journal, file.demo == false,
+              file.lastStatus?.identity == 2, !file.drained,
+              file.shutdown.parkedAtDisconnect(lastSample: file.lastTick) else { return }
+        // Let a transient disconnect recover first. iOS may suspend this
+        // timer, in which case the foreground tick or journal restore resumes it.
+        walkAwayDeadline = ProcessInfo.processInfo.systemUptime + 8
+        saveTime = UIApplication.shared.beginBackgroundTask(withName: "Save parked recording") { [weak self] in
+            self?.endSaveTime()
+        }
+    }
     private func checkProgress() {
         let now = ProcessInfo.processInfo.systemUptime
+        if let deadline = walkAwayDeadline, now >= deadline {
+            walkAwayDeadline = nil
+            defer { endSaveTime() }
+            if let file = journal, file.shutdown.parkedAtDisconnect(lastSample: file.lastTick) {
+                restartAfterSave = false
+                rolloverPending = false
+                stopTrigger = "parked_link_lost"
+                finish(interrupted: true)
+                return
+            }
+        }
         if rolloverPending, journal == nil, ready, adapterStatusConfirmed, progress.fresh(at: now), !adapterActive, controlOutbox.pendingCount == 0, controlOutbox.inFlight == nil {
             rolloverPending = false
             start(label: recordingLabel, stressRate: recordingStressRate, continuing: true)
@@ -439,6 +475,7 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
     }
     private func finish(interrupted: Bool) {
         guard let journal = journal else { return }
+        defer { cancelWalkAwaySave() }
         do {
             // A restored journal may already contain the entire adapter tail
             // even if the previous process lost its final ACK in transit.
@@ -478,6 +515,9 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
             stopTimedOut = false; progress.finished()
             Task { @MainActor in DriveSync.shared.refresh() }
             message = journal.count == 0 ? "No measurements received. The empty session was saved; check the car connection and ignition before retrying." : (interrupted ? "Saved as interrupted. Missing data has not been filled in." : "Saved on your iPhone. Google Drive will upload it automatically when connected and enabled.")
+            if interrupted && stopTrigger == "parked_link_lost" {
+                message = "Auto-saved after parking. Bluetooth disconnected before the adapter confirmed the last readings."
+            }
         } catch { message = "Could not finish saving: \(error.localizedDescription)" }
     }
     private func send(_ op: UInt8, stream: UInt32, sequence: UInt32 = 0) {
@@ -500,6 +540,7 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
             cancelTimeout(); ready = false; controlCharacteristic = nil
             transportReady = false; adapterStatusConfirmed = false
             connectionStatus = "Bluetooth unavailable"
+            armWalkAwaySave()
             message = central.state == .unauthorized ? "Allow Bluetooth access in Settings." : "Bluetooth is unavailable. Any saved phone readings remain on disk."
             return
         }
@@ -536,6 +577,7 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
         cancelTimeout(); ready = false; controlCharacteristic = nil
         transportReady = false; adapterStatusConfirmed = false
         // Preserve explicit setup errors instead of masking them with scanning.
+        armWalkAwaySave()
         if wantConnection && central.state == .poweredOn {
             connect(peripheral)
         } else {
@@ -651,6 +693,7 @@ final class PhoneLogger: NSObject, ObservableObject, CBCentralManagerDelegate, C
         // identifier prevents old data being assigned to a new phone session.
         if journal.lastStatus == nil && packet.stream != journal.stream { return }
         let added = try journal.accept(packet)
+        if added && walkAwayDeadline != nil { cancelWalkAwaySave() }
         if packet.tick >= adapterClockTick { adapterClockTick = packet.tick; adapterClockReceived = Date() }
         if packet.kind == 2, packet.active, !packet.demo, packet.identity == 2,
            ready, !stopping, !packet.throttled, journal.missing == 0,

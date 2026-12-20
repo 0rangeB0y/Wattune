@@ -17,7 +17,9 @@ final class RollingRecordingTests: XCTestCase {
     }
     func testParkedShutdownRequiresSilenceAndDrainedBuffer() {
         let state = parked()
-        XCTAssertFalse(state.shouldStop(at: 32000, lastSample: 24560, caughtUp: true))
+        XCTAssertFalse(state.shouldStop(at: 27559, lastSample: 24560, caughtUp: true))
+        XCTAssertTrue(state.shouldStop(at: 27560, lastSample: 24560, caughtUp: true))
+        XCTAssertTrue(state.parkedAtDisconnect(lastSample: 24560))
         XCTAssertFalse(state.shouldStop(at: 33000, lastSample: 24560, caughtUp: false))
         XCTAssertTrue(state.shouldStop(at: 33000, lastSample: 24560, caughtUp: true))
         XCTAssertFalse(state.shouldStop(at: 33000, lastSample: 24200, caughtUp: true))
@@ -26,11 +28,13 @@ final class RollingRecordingTests: XCTestCase {
     }
     func testMovingCrankingOrRestartedEngineCannotTriggerShutdown() {
         for state in [parked(speed: 12), parked(running: false), ParkedShutdown()] {
+            XCTAssertFalse(state.parkedAtDisconnect(lastSample: 24560))
             XCTAssertFalse(state.shouldStop(at: 33000, lastSample: 24560, caughtUp: true))
         }
         for id: UInt8 in [1, 2, 23] {
             var state = parked()
             state.observe(id: id, value: 1, tick: 24550)
+            XCTAssertFalse(state.parkedAtDisconnect(lastSample: 24560))
             XCTAssertFalse(state.shouldStop(at: 33000, lastSample: 24560, caughtUp: true))
         }
         var interrupted = parked()

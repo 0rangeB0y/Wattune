@@ -1,4 +1,20 @@
-Wattune 0.7.0 - continuous segments and baseline coverage
+Wattune 0.7.1 - continuous segments and baseline coverage
+
+Stop & save while parked before turning off the ignition when possible.
+If the car has stopped, VW engine speed falls to zero for at least 3 seconds
+and measurements cease for 3 seconds, Wattune attempts a normal stop while
+the matched A0 is still reporting status. The adapter must be caught up.
+If Bluetooth drops after a parked shutdown with at least half a second of
+zero VW RPM, Wattune waits 8 seconds for readings to resume. It then saves
+the local file as interrupted if final delivery is unconfirmed. iOS suspension
+can delay this until the app resumes. Neither fallback starts another file.
+Recording details show sampling gaps for standard RPM, speed, actual boost,
+lambda and high-side fuel pressure. The footer records the stop trigger and
+final adapter status. Older logs are unchanged.
+
+The coverage service now allows up to two stationary cranking observations
+between zero RPM and three running observations on a cold or warm start.
+On the first run it rechecks the old journals using the corrected rule.
 
 Coverage uses provisional estimates for the current GLI Unitronic campaign.
 The Windows watcher reads saved journals and replaces the contents of the

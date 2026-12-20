@@ -238,7 +238,7 @@ def cycle(source, cache_path):
     for file in sorted(source.glob('*.wattune')):
         if file.name=='Active.wattune' or file.is_symlink(): continue
         try:
-            stat=file.stat(); stamp=f'coverage-4:{stat.st_size}:{stat.st_mtime_ns}'
+            stat=file.stat(); stamp=f'coverage-5:{stat.st_size}:{stat.st_mtime_ns}'
             if time.time()-stat.st_mtime<5: continue
             if cache.get(file.name,{}).get('stamp')==stamp:
                 entry=cache[file.name]

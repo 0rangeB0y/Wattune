@@ -149,9 +149,18 @@ struct RecordingDetailView: View {
                 if let loss = recording.lostPackets { LabeledContent("Lost packets", value: String(loss)) }
                 if let quality = recording.continuity {
                     LabeledContent("Speed gaps", value: quality.summary)
+                    if let gaps = quality.rpm { LabeledContent("RPM gaps", value: gaps.summary) }
+                    if let gaps = quality.boost { LabeledContent("Boost gaps", value: gaps.summary) }
+                    if let gaps = quality.lambda { LabeledContent("Lambda gaps", value: gaps.summary) }
+                    if let gaps = quality.rail { LabeledContent("Rail pressure gaps", value: gaps.summary) }
                     if quality.reduced { Text("Adapter reported reduced sampling.").foregroundStyle(.orange) }
                 }
                 LabeledContent("Ending", value: recording.ending == .stopped ? "Stop recorded" : recording.ending.rawValue)
+                if recording.stopTrigger == "parked_link_lost" {
+                    Text("Auto-saved after parking. Bluetooth disconnected before the final readings could be confirmed.").font(.caption).foregroundStyle(.orange)
+                } else if recording.stopTrigger == "parked_ecu_silent" {
+                    Text("Auto-saved after engine shutdown.").font(.caption).foregroundStyle(.secondary)
+                }
                 Text(recording.ending == .stopped ? "The file has a saved ending. Completeness and accuracy are checked by the laptop analysis." : "This file may be incomplete. Keep it available for review; do not assume every reading was saved.").font(.caption).foregroundStyle(.secondary)
             }
             Section("Google Drive") {

@@ -102,17 +102,25 @@ def segment(channels, start, end, blocked):
         s['soak'] = (s['warm'] and s['speed']==0 and s['rpm']<950 and s['ambient'] is not None and
                      s['intake'] is not None and s['intake']-s['ambient']>=15)
         history.append(s)
-        history = history[-5:]
+        history = history[-6:]
         if s['rpm']==0:
             if not markers or markers[-1]!='break': markers.append('break')
         elif s['warm'] and (not markers or markers[-1]!='warm'):
             markers.append('warm')
         if len(history)>=4:
             a,b,c,d = history[-4:]
-            # At least one stationary, engine-off reading and three running observations.
-            if a['rpm']==0 and all(x['speed']==0 for x in (a,b,c,d)):
-                if all(x['cold'] for x in (b,c,d)): result['cold_starts'] += 1
-                if all(x['warm'] for x in (b,c,d)): result['hot_starts'] += 1
+            # A one-second snapshot may catch the starter turning the engine.
+            # Require zero RPM, up to two cranking samples, then three running
+            # samples. Never cross a motion event, known gap or file boundary.
+            for i in range(len(history)-4, -1, -1):
+                prior = history[i]
+                if prior['speed'] != 0 or not 0 <= prior['rpm'] < 500:
+                    break
+                if prior['rpm'] == 0:
+                    if all(x['speed']==0 for x in (b,c,d)):
+                        if all(x['cold'] for x in (b,c,d)): result['cold_starts'] += 1
+                        if all(x['warm'] for x in (b,c,d)): result['hot_starts'] += 1
+                    break
             if all(x['cold'] for x in (b,c,d)) and (not markers or markers[-1]!='cold'):
                 markers.append('cold')
         if len(history)<2: continue
@@ -219,9 +227,9 @@ def plan(accepted, targets):
         return row(key,label,'count',goal,detail)
     normal = [duration(k,*v) for k,v in targets.items()]
     starts = [
-        count('cold_starts','Cold starts',3,'Start logging with ignition on before a normal start. We need stationary zero RPM followed by three running readings with oil and coolant at or below 40°C.'),
+        count('cold_starts','Cold starts',3,'Start logging before a normal start. Stay parked through zero RPM, up to two seconds of cranking and three running readings with oil and coolant at or below 40°C.'),
         count('warmups','Cold to fully warm',2,'Both temperatures rise from 40°C or less to 80°C or more during one drive. A cold recording already in progress can qualify. Stops of the engine and data gaps break the observation.'),
-        count('hot_starts','Warm restarts',3,'A stationary engine-off reading followed by three stationary running readings with both temperatures at least 80°C. Only count naturally occurring restarts.'),
+        count('hot_starts','Warm restarts',3,'A stationary zero RPM reading, up to two seconds of cranking and three parked running readings with both temperatures at least 80°C. Only count naturally occurring restarts.'),
         count('weather','Outside temperature ranges',2,'Ten minutes of warm travel at 20 km/h or more in each of two different 10°C ambient bands. Seasonal context can wait.'),
         count('hot_idle','Elevated intake temperature at idle',2,'Separate warm stops below 950 rpm for at least 20 seconds with intake air 15°C or more above ambient. A heat soak indicator only. No extra idling needed.'),
     ]
